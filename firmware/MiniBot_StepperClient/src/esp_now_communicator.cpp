@@ -482,12 +482,11 @@ void EspNowCommunicator_Task(void *pvParameters) {
 
     set_duty_cycle(sync_is_fresh);
 
-#if SPAM_POSITION
+    #ifdef SPAM_POSITION
     if (station_mac_established) {
       send_ack_message(last_sender_mac);
     }
-#endif
-
+    #endif
     vTaskDelay(pdMS_TO_TICKS(100));
   }
 }

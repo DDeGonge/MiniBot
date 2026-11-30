@@ -214,6 +214,7 @@ class COMM:
     CMD_POSITION_REQUEST = 2  # >2,{id}
     CMD_MAG_FIELD_REQUEST = 5  # >5,{id}
     CMD_SYNC = 7  # >7
+    CMD_EMAG_TEST = 253  # >253,{index},{duration_ms},{0|1}
     CMD_ELECTROMAGNET = 254  # >254,{0|1}
     CMD_PING = 255  # >255
 
@@ -221,12 +222,21 @@ class COMM:
     RESP_ACK = 3  # >3,{id},{x_mm},{y_mm},{theta_rad},{timestamp_ms},{battery_v}
     RESP_NACK = 4  # >4,{id},{err_type},{timestamp_ms}
     RESP_MAG_FIELD = 6  # >6,{id},{bx},{by},{bz},{timestamp_ms}
+    RESP_EMAG_TEST_ACK = 253  # >253,{index},{duration_ms}
     RESP_PONG = 255  # >255
     RESP_PARSE_ERROR = "ERR"  # >ERR,{message}
 
     # Electromagnet state
     MAG_OFF = 0
     MAG_ON = 1
+
+    # Single-index electromagnet hold test (>253). The ESP32 clamps the hold
+    # to EMAG_TEST_MAX_MS as well, so the UI range and the server agree.
+    EMAG_TEST_MIN_MS = 1
+    EMAG_TEST_MAX_MS = 5000
+    EMAG_TEST_DEFAULT_MS = 200
+    EMAG_INDEX_MIN = 0
+    EMAG_INDEX_MAX = 255  # existence of an index is enforced on the ESP32
 
     DELIMITER = ","
 

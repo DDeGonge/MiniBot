@@ -5,6 +5,7 @@ Debug Messaging tab:
   - Target ID (hex spinbox)
   - X / Y / theta / duration fields
   - "Send MOV" button
+  - Electromagnet hold test (index, activation time ms, direction, send button)
   - Response log (read-only text area fed by raw serial lines)
   - "Clear Log" button
 """
@@ -27,7 +28,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from comms.protocol import build_position_command
+from comms.protocol import build_emag_test, build_position_command
 from config import COMM, ELECTROMAGNETS, PIECES, PLANNING, SIMULATOR
 
 
@@ -199,6 +200,48 @@ class DebugTab(QWidget):
         dl.addWidget(self._show_em_check)
         root.addWidget(disp_group)
 
+        # --- Electromagnet hold test ---
+        test_group = QGroupBox("Electromagnet Test")
+        tl = QVBoxLayout(test_group)
+
+        idx_row = QHBoxLayout()
+        idx_row.addWidget(QLabel("Emag index:"))
+        self._emag_index = QSpinBox()
+        self._emag_index.setRange(COMM.EMAG_INDEX_MIN, COMM.EMAG_INDEX_MAX)
+        self._emag_index.setValue(COMM.EMAG_INDEX_MIN)
+        self._emag_index.setToolTip(
+            "Index of the electromagnet to energise. Indices that do not exist\n"
+            "on the platform are rejected by the server with >ERR."
+        )
+        idx_row.addWidget(self._emag_index)
+        idx_row.addStretch()
+        tl.addLayout(idx_row)
+
+        time_row = QHBoxLayout()
+        time_row.addWidget(QLabel("Activation time (ms):"))
+        self._emag_time = QSpinBox()
+        self._emag_time.setRange(COMM.EMAG_TEST_MIN_MS, COMM.EMAG_TEST_MAX_MS)
+        self._emag_time.setSingleStep(100)
+        self._emag_time.setValue(COMM.EMAG_TEST_DEFAULT_MS)
+        self._emag_time.setToolTip(
+            "Hold time for the electromagnet. The entry accepts only 1-5000 ms;\n"
+            "the server caps a hold at 5 s regardless."
+        )
+        time_row.addWidget(self._emag_time)
+        time_row.addStretch()
+        tl.addLayout(time_row)
+
+        self._emag_fwd_check = QCheckBox("Forward direction (unchecked: reverse)")
+        self._emag_fwd_check.setChecked(True)
+        tl.addWidget(self._emag_fwd_check)
+
+        self._btn_emag_test = QPushButton("Send Emag Test")
+        self._btn_emag_test.setMinimumHeight(36)
+        self._btn_emag_test.clicked.connect(self._on_emag_test)
+        tl.addWidget(self._btn_emag_test)
+
+        root.addWidget(test_group)
+
         # --- Response log ---
         log_group = QGroupBox("Response Log")
         ll = QVBoxLayout(log_group)
@@ -249,6 +292,16 @@ class DebugTab(QWidget):
         duration_ms = int(self._dur_spin.value() * 1000)
 
         data = build_position_command(piece_id, x_mm, y_mm, theta_deg, duration_ms)
+        self._log.append(f"→ {data.decode(COMM.ENCODING).strip()}")
+        self.send_raw.emit(data)
+
+    def _on_emag_test(self) -> None:
+        """Send one electromagnet hold test to the server."""
+        index = self._emag_index.value()
+        duration_ms = self._emag_time.value()
+        forward = self._emag_fwd_check.isChecked()
+
+        data = build_emag_test(index, duration_ms, forward)
         self._log.append(f"→ {data.decode(COMM.ENCODING).strip()}")
         self.send_raw.emit(data)
 

@@ -10,6 +10,7 @@ Host → ESP32 commands:
     >2,{id}                                              Position request
     >5,{id}                                              Mag field request
     >7                                                   Sync broadcast
+    >253,{index},{duration_ms},{0|1}                     Electromagnet hold test
     >254,{0|1}                                           Electromagnet enable/disable
     >255                                                 Ping
 
@@ -17,6 +18,7 @@ ESP32 → Host responses:
     >3,{id},{x_mm},{y_mm},{theta_rad},{timestamp_ms},{battery_v}   ACK / position update
     >4,{id},{err_type},{timestamp_ms}                              NACK
     >6,{id},{bx},{by},{bz},{timestamp_ms}                          Mag field response
+    >253,{index},{duration_ms}                                     Electromagnet test ack
     >255                                                           Pong
     >ERR,{message}                                                 Parse error
 
@@ -162,6 +164,40 @@ def build_sync() -> bytes:
     Format: ``>7\\n``
     """
     return f"{COMM.MSG_PREFIX}{COMM.CMD_SYNC}{COMM.TERMINATOR}".encode(COMM.ENCODING)
+
+
+def build_emag_test(
+    index: int,
+    duration_ms: int,
+    forward: bool = True,
+) -> bytes:
+    """Build a single-electromagnet hold test command (cmd_id=253).
+
+    Args:
+        index: Electromagnet index to energise. Existence is verified on the
+               ESP32, which replies ">ERR,..." when the index is not present.
+        duration_ms: Hold time in milliseconds, within
+                     [COMM.EMAG_TEST_MIN_MS, COMM.EMAG_TEST_MAX_MS].
+        forward: True to apply forward power, False to apply reverse power.
+
+    Format: ``>253,{index},{duration_ms},{0|1}\\n`` where the trailing flag
+    is COMM.MAG_ON (1) for forward and COMM.MAG_OFF (0) for reverse.
+    """
+    if not isinstance(index, int) or not isinstance(duration_ms, int):
+        raise TypeError("Electromagnet index and duration must be integers")
+    if not COMM.EMAG_INDEX_MIN <= index <= COMM.EMAG_INDEX_MAX:
+        raise ValueError(f"Invalid electromagnet index: {index!r}")
+    if not COMM.EMAG_TEST_MIN_MS <= duration_ms <= COMM.EMAG_TEST_MAX_MS:
+        raise ValueError(f"Invalid electromagnet test duration: {duration_ms!r} ms")
+    direction = COMM.MAG_ON if forward else COMM.MAG_OFF
+    line = (
+        f"{COMM.MSG_PREFIX}{COMM.CMD_EMAG_TEST}"
+        f"{COMM.DELIMITER}{index}"
+        f"{COMM.DELIMITER}{duration_ms}"
+        f"{COMM.DELIMITER}{direction}"
+        f"{COMM.TERMINATOR}"
+    )
+    return line.encode(COMM.ENCODING)
 
 
 def build_electromagnet(state: int) -> bytes:

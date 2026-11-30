@@ -58,6 +58,7 @@ static int formatStatusInto(char *buf, int size, const GUIStatus &s) {
 //
 // Expected format: ><type_int>[,field,field,...]\n
 //   type = EspNowMessageType value (0-7) or local extension:
+//     253  -> EMAG test      >253,<idx>,<ms>,<0|1 fwd>
 //     254  -> EMAG toggle    >254,<0|1>
 //     255  -> PING           >255
 // ============================================================
@@ -190,6 +191,41 @@ static void processLine(char *line) {
     if (xQueueSend(commandQueue, &msg, 0) != pdPASS) {
       Serial.println(">ERR,queue full");
     }
+    break;
+  }
+
+  // --------------------------------------------------------
+  // 253: Local - Electromagnet hold test
+  // Format: >253,<index>,<duration_ms>,<0|1 forward flag>
+  // Reply after the hold: >253,<index>,<held_ms>
+  // --------------------------------------------------------
+  case 253: {
+    char *idxStr = strtok(NULL, ",\r\n");
+    char *msStr = strtok(NULL, ",\r\n");
+    char *dirStr = strtok(NULL, ",\r\n");
+    if (!idxStr || !msStr) {
+      Serial.println(">ERR,EMAGTEST: need index,ms[,forward]");
+      return;
+    }
+    long idx = strtol(idxStr, NULL, 0);
+    long ms = strtol(msStr, NULL, 0);
+    bool forward = (!dirStr || atoi(dirStr) != 0);
+    if (idx < 0 || idx >= EMAG_COUNT) {
+      Serial.printf(">ERR,EMAGTEST: no electromagnet %ld (0-%d valid)\n", idx,
+                    EMAG_COUNT - 1);
+      return;
+    }
+    if (ms < EMAG_TEST_MIN_MS) {
+      Serial.printf(">ERR,EMAGTEST: duration below %d ms\n", EMAG_TEST_MIN_MS);
+      return;
+    }
+    uint32_t held = (ms > EMAG_TEST_MAX_MS) ? (uint32_t)EMAG_TEST_MAX_MS
+                                            : (uint32_t)ms;
+    if (!runElectromagnetTest((uint8_t)idx, held, forward)) {
+      return;
+    }
+    // The hold has finished and the electromagnet is off: acknowledge
+    Serial.printf(">253,%ld,%u\n", idx, held);
     break;
   }
 

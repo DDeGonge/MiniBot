@@ -434,6 +434,57 @@ static bool solvePositions(CalculatedPosition *calculated_positions,
   return any_solved;
 }
 
+// Debug helper: dumps the magnitude of every sample recorded in a frame,
+#ifdef EMAG_DEBUG_PRINT_MAGNITUDES
+#include <stdarg.h>
+static void appendf(char *buf, size_t cap, size_t &used, const char *fmt, ...)
+    __attribute__((format(printf, 4, 5)));
+
+static void appendf(char *buf, size_t cap, size_t &used, const char *fmt, ...) {
+  if (used >= cap - 1)
+    return;
+
+  va_list args;
+  va_start(args, fmt);
+  int n = vsnprintf(buf + used, cap - used, fmt, args);
+  va_end(args);
+
+  if (n > 0)
+    used = min(used + (size_t)n, cap - 1); // n is the would-be length
+}
+
+// Magnitude of (x, y, z), signed by the polarity of z.
+static float signedMagnitude(float x, float y, float z) {
+  float mag = sqrtf(x * x + y * y + z * z);
+  return (z < 0.0f) ? -mag : mag;
+}
+
+static void debugPrintBinMagnitudes(const EmagFrameData *frame) {
+  // Per bin: "E00" + one " %.1f" per sample (up to 10 bytes, sign included) + '\n'
+  static constexpr size_t kBufSize =
+      EMAG_COUNT * (16 + MAX_SAMPLES_PER_EMAG * 10) + 1;
+  static char buf[kBufSize];
+  size_t used = 0;
+
+  appendf(buf, kBufSize, used, "MAGS\n");
+
+  for (uint8_t bin = 0; bin < EMAG_COUNT; bin++) {
+    const EmagReading &r = frame->readings[bin];
+
+    appendf(buf, kBufSize, used, "E%02u -", bin);
+    for (uint16_t s = 0; s < r.count; s++) {
+      appendf(buf, kBufSize, used, " %.1f",
+              signedMagnitude(r.x[s], r.y[s], r.z[s]));
+    }
+    appendf(buf, kBufSize, used, "\n");
+  }
+
+  Serial.print(buf);
+}
+#else
+static void debugPrintBinMagnitudes(const EmagFrameData *) {}
+#endif
+
 static bool computePositionFromFrameData(const EmagFrameData *frame,
                                          Robot *robot) {
   uint32_t calc_start = micros();
@@ -619,6 +670,7 @@ void PositionEstimator_SensorTask(void *pvParameters) {
     }
 
     current_state = STATE_IDLE;
+    s_first_shot_pending = false;
     set_reset_done = false;
     next_frame_time_us = nextFrameBoundaryAfter(esp_timer_get_time());
   };
@@ -631,15 +683,26 @@ void PositionEstimator_SensorTask(void *pvParameters) {
     } else {
       // Timer is stopped in IDLE/SYNC_LOST — use timeout to service idle work
       int64_t now_us = esp_timer_get_time();
-      int64_t idle_wait_raw_us =
-          synced ? (next_frame_time_us - now_us - 1000LL) : 10000LL;
-      int64_t idle_wait_us = idle_wait_raw_us;
-      if (idle_wait_us < 1000LL) {
-        idle_wait_us = 1000LL;
+      const bool near_arm_point =
+          synced &&
+          (next_frame_time_us - now_us) <= (EMAG_SAMPLE_TIME_US + 2000LL);
+
+      if (near_arm_point) {
+        ulTaskNotifyTake(pdTRUE, 0); // swallow any stale notification, no block
+        esp_rom_delay_us(50);        // brief pause so we don't hammer the bus/
+                                     // starve the idle task's watchdog feed
+      } else {
+        // Timer is stopped in IDLE/SYNC_LOST — use timeout to service idle work
+        int64_t idle_wait_raw_us =
+            synced ? (next_frame_time_us - now_us - 1000LL) : 10000LL;
+        int64_t idle_wait_us = idle_wait_raw_us;
+        if (idle_wait_us < 1000LL) {
+          idle_wait_us = 1000LL;
+        }
+        if (idle_wait_us > 10000LL)
+          idle_wait_us = 10000LL;
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(idle_wait_us / 1000));
       }
-      if (idle_wait_us > 10000LL)
-        idle_wait_us = 10000LL;
-      ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(idle_wait_us / 1000));
     }
 
     if (!mag_initialized)
@@ -737,8 +800,6 @@ void PositionEstimator_SensorTask(void *pvParameters) {
       }
     } else {
       // ---- IDLE: background sampling + schedule the next frame start ----
-      // (STATE_SYNC_LOST is never entered; IDLE is the only non-MEASURING
-      // state)
       if (mag.readMeasurement()) {
         float mx = mag.getFieldGaussX();
         float my = -mag.getFieldGaussY();
@@ -764,7 +825,7 @@ void PositionEstimator_SensorTask(void *pvParameters) {
       if (recovery_needed) {
         recovery_needed = false;
         mag.recoverDevice();
-        esp_rom_delay_us(10000); // THIS IS NECESSARY but maybe can be reduced
+        esp_rom_delay_us(9000); // THIS IS NECESSARY but maybe can be reduced
       }
 
       // Run set/reset once per idle period, only while there's slack before
@@ -814,6 +875,7 @@ void PositionEstimator_CalcTask(void *pvParameters) {
       if (!computePositionFromFrameData(&frame, robot)) {
         ESP_LOGD(TAG, "Position computation failed for frame");
       }
+      debugPrintBinMagnitudes(&frame);
       ESP_LOGD(TAG, "================ END OF FRAME ================");
     }
     vTaskDelay(pdMS_TO_TICKS(5));
