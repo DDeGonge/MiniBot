@@ -5,7 +5,6 @@
 #define LOG_LOCAL_LEVEL LOG_LEVEL_POS_EST
 #include "config.h"
 #include "esp_log.h"
-#include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include <Arduino.h>
 #include <Wire.h>
@@ -13,40 +12,45 @@
 static const char *TAG = "POS_EST";
 
 static MMC5633NJL mag;
-static RollingAverage<10> avgX;
-static RollingAverage<10> avgY;
-static RollingAverage<10> avgZ;
 static bool mag_initialized = false;
 
 static EmagFrameData current_frame;
 static PositionEstState current_state = STATE_IDLE;
-// sync_pulse_time_us anchors an absolute grid of EMAG_FRAME_LEN_MS-spaced
-// boundaries. next_frame_time_us is the upcoming boundary the IDLE loop is
-// waiting for; frame_start_time_us latches that same value once the frame's
-// first-shot timer is armed, and becomes the t=0 reference for sample
-// timestamps during MEASURING.
-static int64_t frame_start_time_us = 0;
-
 static QueueHandle_t emag_frame_queue = NULL;
 
-static int64_t sync_pulse_time_us = 0;
-static int64_t next_frame_time_us = 0;
-static bool synced = false;
-
+// Mailbox for SetSyncTime(): depth-1 queue holding the newest sync anchor.
+static QueueHandle_t s_sync_queue = NULL;
 static TaskHandle_t s_sensor_task_handle = NULL;
 static esp_timer_handle_t s_sample_timer = NULL;
 
+// ---- Sensor-task-private state (only the sensor task touches these) ----
+// sync_pulse_time_us anchors an absolute grid of EMAG_FRAME_LEN_MS-spaced
+// frame boundaries. next_frame_time_us is the boundary the next frame will
+// start on; frame_start_time_us latches it when the frame starts and is the
+// t=0 reference for that frame's sample timestamps.
+static int64_t sync_pulse_time_us = 0;
+static int64_t next_frame_time_us = 0;
+static int64_t frame_start_time_us = 0;
+static bool synced = false;
+// A sync anchor received mid-frame waits here until the frame is finished.
+static int64_t pending_sync_pulse_us = 0;
+static bool sync_pending = false;
 static uint32_t s_consec_stale = 0;
-static bool recovery_needed = false;
-// Set when a frame's first sample timer has been armed but not yet fired —
-// used to defer starting the periodic timer until that first shot lands.
-static bool s_first_shot_pending = false;
+// Read statistics for the frame in progress
+static uint32_t reads_attempted = 0;
+static uint32_t reads_stale = 0;
 static const float emag_positions[][2] = EMAG_POSITIONS_MM;
 
 bool PositionEstimator_Init(void) {
   emag_frame_queue = xQueueCreate(1, sizeof(EmagFrameData));
   if (emag_frame_queue == NULL) {
     ESP_LOGE(TAG, "Failed to create emag frame queue");
+    return false;
+  }
+
+  s_sync_queue = xQueueCreate(1, sizeof(int64_t));
+  if (s_sync_queue == NULL) {
+    ESP_LOGE(TAG, "Failed to create sync queue");
     return false;
   }
 
@@ -72,10 +76,9 @@ bool PositionEstimator_GetLatestMagneticField(float *x, float *y, float *z) {
     return false;
   }
 
-  *x = avgX.avg();
-  *y = avgY.avg();
-  *z = avgZ.avg();
-  return true;
+  // Background sampling was removed, so there is no continuously updated field
+  // reading any more. Kept only so existing callers still link.
+  return false;
 }
 
 static void trimAndAverageSamples(const EmagReading *reading, float *avg_x,
@@ -434,6 +437,57 @@ static bool solvePositions(CalculatedPosition *calculated_positions,
   return any_solved;
 }
 
+// Debug helper: dumps the magnitude of every sample recorded in a frame,
+#ifdef EMAG_DEBUG_PRINT_MAGNITUDES
+#include <stdarg.h>
+static void appendf(char *buf, size_t cap, size_t &used, const char *fmt, ...)
+    __attribute__((format(printf, 4, 5)));
+
+static void appendf(char *buf, size_t cap, size_t &used, const char *fmt, ...) {
+  if (used >= cap - 1)
+    return;
+
+  va_list args;
+  va_start(args, fmt);
+  int n = vsnprintf(buf + used, cap - used, fmt, args);
+  va_end(args);
+
+  if (n > 0)
+    used = min(used + (size_t)n, cap - 1); // n is the would-be length
+}
+
+// Magnitude of (x, y, z), signed by the polarity of z.
+static float signedMagnitude(float x, float y, float z) {
+  float mag = sqrtf(x * x + y * y + z * z);
+  return (z < 0.0f) ? -mag : mag;
+}
+
+static void debugPrintBinMagnitudes(const EmagFrameData *frame) {
+  // Per bin: "E00" + one " %.1f" per sample (up to 10 bytes, sign included) + '\n'
+  static constexpr size_t kBufSize =
+      EMAG_COUNT * (16 + MAX_SAMPLES_PER_EMAG * 10) + 1;
+  static char buf[kBufSize];
+  size_t used = 0;
+
+  appendf(buf, kBufSize, used, "MAGS\n");
+
+  for (uint8_t bin = 0; bin < EMAG_COUNT; bin++) {
+    const EmagReading &r = frame->readings[bin];
+
+    appendf(buf, kBufSize, used, "E%02u -", bin);
+    for (uint16_t s = 0; s < r.count; s++) {
+      appendf(buf, kBufSize, used, " %.1f",
+              signedMagnitude(r.x[s], r.y[s], r.z[s]));
+    }
+    appendf(buf, kBufSize, used, "\n");
+  }
+
+  Serial.print(buf);
+}
+#else
+static void debugPrintBinMagnitudes(const EmagFrameData *) {}
+#endif
+
 static bool computePositionFromFrameData(const EmagFrameData *frame,
                                          Robot *robot) {
   uint32_t calc_start = micros();
@@ -491,72 +545,249 @@ static bool computePositionFromFrameData(const EmagFrameData *frame,
   return solutions_exist;
 }
 
+// Notification bits delivered to the sensor task
+static constexpr uint32_t NOTIFY_POLL_TICK = 1u << 0; // frame-start / poll timer
+static constexpr uint32_t NOTIFY_NEW_SYNC = 1u << 1;  // sync anchor posted
+static constexpr int64_t kPollPeriodUs = EMAG_MIN_SAMPLE_PERIOD_US;
+static constexpr int64_t kRecoverySettleUs = 4;
+static constexpr int64_t kFrameLenUs = EMAG_FRAME_LEN_MS * 1000LL;
+static constexpr int64_t kSlotUs =
+    1000LL * (EMAG_FWD_ON_TIME_MS + EMAG_REV_ON_TIME_MS);
+static constexpr int64_t kMeasureUs = kSlotUs * EMAG_COUNT;
+static constexpr int64_t kTrimUs = EMAG_TRIM_MS * 1000LL;
+static constexpr int64_t kFwdUs = EMAG_FWD_ON_TIME_MS * 1000LL;
+static constexpr int64_t kRevUs = EMAG_REV_ON_TIME_MS * 1000LL;
+
+// A frame may start this late after its boundary. The first kTrimUs of every
+// slot is discarded anyway, so a slightly late start loses no data.
+static constexpr int64_t kMaxStartLateUs =
+    (kTrimUs > 2 * kPollPeriodUs) ? kTrimUs : 2 * kPollPeriodUs;
+
+// Safety nets only: the timers normally wake the task well before these.
+static const TickType_t kMeasuringSafetyNetWait = pdMS_TO_TICKS(50);
+static const TickType_t kIdleSafetyNetWait = pdMS_TO_TICKS(EMAG_FRAME_LEN_MS);
+
+struct MagSample {
+  float x, y, z;
+};
+
 static void sampleTimerCallback(void *arg) {
-  // Runs in esp_timer task context — use direct notify (no ISR variant needed)
-  xTaskNotifyGive(s_sensor_task_handle);
+  // Runs in esp_timer task context, so the non-ISR notify is correct.
+  xTaskNotify(s_sensor_task_handle, NOTIFY_POLL_TICK, eSetBits);
 }
 
-// Rounds time_us up to the next EMAG_FRAME_LEN_MS-spaced boundary on the
-// sync_pulse_time_us grid — used both to schedule the following frame and to
-// resync after an overrun, so both cases land on the same absolute grid.
-static int64_t nextFrameBoundaryAfter(int64_t time_us,
-                                      uint16_t skip_frames_count = 0) {
-  const int64_t frame_len_us = EMAG_FRAME_LEN_MS * 1000LL;
-  return sync_pulse_time_us + ((time_us - sync_pulse_time_us) / frame_len_us +
-                               1 + skip_frames_count) *
-                                  frame_len_us;
+// First point on the frame grid (sync_pulse_time_us + n * frame length) at or
+// after time_us.
+static int64_t frameBoundaryAtOrAfter(int64_t time_us) {
+  int64_t n = (time_us - sync_pulse_time_us) / kFrameLenUs; // toward zero
+  if (sync_pulse_time_us + n * kFrameLenUs < time_us) {
+    n++;
+  }
+  return sync_pulse_time_us + n * kFrameLenUs;
 }
 
-void PositionEstimator_SetSyncTime(int64_t sync_time_us) {
-  // Diagnostics only (cheap, called at most once per sync period, never in a
-  // hot loop) — helps correlate "overruns start after N syncs" reports with
-  // sync cadence/drift.
-  static uint32_t s_sync_count = 0;
-  static int64_t s_prev_sync_pulse_time_us = 0;
-  int64_t new_sync_pulse_time_us = sync_time_us + EMAG_SAMPLE_TIME_US;
-  int64_t now_us = esp_timer_get_time();
-  int64_t delta_from_prev_us =
-      (s_prev_sync_pulse_time_us != 0)
-          ? new_sync_pulse_time_us - s_prev_sync_pulse_time_us
-          : 0;
-  s_sync_count++;
-  ESP_LOGI(TAG,
-           "SYNC #%lu: new_sync_pulse=%lld us, delta_from_prev_sync=%lld us "
-           "(expect multiple of %d ms), lead_before_now=%lld us, "
-           "prev_next_frame_target=%lld us, was_synced=%d",
-           (unsigned long)s_sync_count, (long long)new_sync_pulse_time_us,
-           (long long)delta_from_prev_us, EMAG_FRAME_LEN_MS,
-           (long long)(new_sync_pulse_time_us - now_us),
-           (long long)next_frame_time_us, synced);
-  s_prev_sync_pulse_time_us = new_sync_pulse_time_us;
+// Picks the next frame start (the first grid boundary at or after
+// earliest_start_us) and arms the one-shot wake-up for it. Adopts a pending
+// sync anchor first, so this is the one place where the grid can change
+// (never mid-frame).
+static void scheduleNextFrame(int64_t earliest_start_us) {
+  bool adopted = false;
+  if (sync_pending) {
+    sync_pulse_time_us = pending_sync_pulse_us;
+    sync_pending = false;
+    synced = true;
+    adopted = true;
+  }
 
-  sync_pulse_time_us = new_sync_pulse_time_us;
-  next_frame_time_us = sync_pulse_time_us;
-  synced = true;
+  int64_t next = frameBoundaryAtOrAfter(earliest_start_us);
+  if (next <= frame_start_time_us) {
+    next += kFrameLenUs; // never re-run the frame we just finished/aborted
+  }
+  if (!adopted && next > frame_start_time_us + kFrameLenUs) {
+    ESP_LOGW(TAG, "Skipping %lld frame(s) to leave time for sensor upkeep",
+             (long long)((next - frame_start_time_us) / kFrameLenUs - 1));
+  }
+  next_frame_time_us = next;
+
+  const int64_t delay_us = next - esp_timer_get_time();
+  esp_timer_stop(s_sample_timer); // no-op if inactive
+  if (esp_timer_start_once(s_sample_timer, delay_us > 0 ? delay_us : 0) !=
+      ESP_OK) {
+    ESP_LOGE(TAG, "Failed to arm frame-start timer");
+  }
+}
+
+// Called when the sensor task is notified of a new sync anchor.
+static void takeNewSync() {
+  int64_t pulse_us;
+  if (xQueueReceive(s_sync_queue, &pulse_us, 0) != pdTRUE) {
+    return;
+  }
+  pending_sync_pulse_us = pulse_us;
+  sync_pending = true;
+
+  if (current_state != STATE_IDLE) {
+    return; // mid-frame: finishFrame() adopts it, the frame is not disturbed
+  }
+  if (!synced && !mag.setReset()) { // first sync: set/reset before frame one
+    ESP_LOGW(TAG, "Magnetometer set/reset failed");
+  }
+  scheduleNextFrame(esp_timer_get_time() - kMaxStartLateUs);
+}
+
+// One driver read. false = I2C failure or a repeat of the previous sample.
+static bool readSample(MagSample &s) {
+  if (!mag.readMeasurement()) {
+    return false;
+  }
+  s.x = mag.getFieldGaussX();
+  s.y = -mag.getFieldGaussY(); // sensor is mounted upside-down:
+  s.z = -mag.getFieldGaussZ(); // invert Y and Z
+  return true;
+}
+
+// Tracks consecutive failed/stale reads. Returns true once the run is long
+// enough that the sensor should be considered stuck. Single stale reads are
+// normal because we deliberately poll faster than the sensor samples.
+static bool sensorStuck(bool read_ok) {
+  if (read_ok) {
+    s_consec_stale = 0;
+    return false;
+  }
+  return ++s_consec_stale >= EMAG_STALE_REALIGN_THRESHOLD;
+}
+
+static void startFrame() {
+  frame_start_time_us = next_frame_time_us;
+  memset(&current_frame, 0, sizeof(current_frame));
+  reads_attempted = 0;
+  reads_stale = 0;
+  s_consec_stale = 0;
+  current_state = STATE_MEASURING;
+}
+
+// Between-frame upkeep, run immediately when a frame ends or aborts:
+//   normal end -> set/reset (always), next frame is the very next boundary
+//   abort      -> full recovery (includes set/reset, re-enables continuous
+//                 mode); the next frame is the first boundary that leaves
+//                 kRecoverySettleUs after recovery, otherwise it is skipped
+static void enterIdle(bool recover) {
+  esp_timer_stop(s_sample_timer); // stop polling
   current_state = STATE_IDLE;
+
+  if (recover) {
+    mag.recoverDevice();
+    scheduleNextFrame(esp_timer_get_time() + kRecoverySettleUs);
+  } else {
+    if (!mag.setReset()) {
+      ESP_LOGW(TAG, "Magnetometer set/reset failed");
+    }
+    scheduleNextFrame(esp_timer_get_time() - kMaxStartLateUs);
+  }
+}
+
+// Ends the frame in progress and optionally queues it for the calc task.
+static void finishFrame(bool push_frame) {
+  const float stale_pct =
+      (reads_attempted > 0) ? (100.0f * reads_stale / reads_attempted) : 0.0f;
+  ESP_LOGI(TAG, "Frame %s: %lu reads, %lu stale (%.1f%%)",
+           push_frame ? "complete" : "aborted", (unsigned long)reads_attempted,
+           (unsigned long)reads_stale, stale_pct);
+
+  if (push_frame) {
+    xQueueOverwrite(emag_frame_queue, &current_frame);
+  } else {
+    uint32_t read_err, read_dupe;
+    mag.getErrorCounters(read_err, read_dupe);
+    ESP_LOGI(TAG, "Read error count: %lu, Read duplicate count: %lu",
+             (unsigned long)read_err, (unsigned long)read_dupe);
+    mag.resetErrorCounters();
+  }
+
+  enterIdle(!push_frame);
+}
+
+// Stores one sample in the frame if it falls inside a trimmed fwd/rev window.
+// elapsed_us must be in [0, kMeasureUs).
+static void recordSample(const MagSample &s, int64_t elapsed_us) {
+  const int64_t slot_offset_us = elapsed_us % kSlotUs;
+
+  const bool in_fwd =
+      slot_offset_us >= kTrimUs && slot_offset_us < kFwdUs - kTrimUs;
+  const bool in_rev =
+      slot_offset_us >= kFwdUs + kTrimUs &&
+      slot_offset_us < kFwdUs + kRevUs - kTrimUs;
+  if (!in_fwd && !in_rev) {
+    return;
+  }
+
+  EmagReading &r = current_frame.readings[elapsed_us / kSlotUs];
+  if (r.count >= MAX_SAMPLES_PER_EMAG) {
+    return;
+  }
+  r.x[r.count] = s.x;
+  r.y[r.count] = s.y;
+  r.z[r.count] = s.z;
+  r.is_forward[r.count] = in_fwd;
+  r.timestamp_us[r.count] = elapsed_us;
+  r.count++;
+}
+
+static void measureStep(int64_t now_us) {
+  const int64_t elapsed_us = now_us - frame_start_time_us;
+  if (elapsed_us >= kMeasureUs) {
+    finishFrame(true);
+    return;
+  }
+
+  MagSample s;
+  const bool ok = readSample(s);
+  const bool stuck = sensorStuck(ok);
+  reads_attempted++;
+
+  if (!ok) {
+    reads_stale++;
+    if (stuck) {
+      finishFrame(false); // abort: reset right away, see enterIdle()
+    }
+    return;
+  }
+
+  ESP_LOGD(TAG, "Raw mag: X=%.3f Y=%.3f Z=%.3f", s.x, s.y, s.z);
+  recordSample(s, elapsed_us);
+}
+
+// Woken while idle: normally the frame-start timer, occasionally a leftover
+// poll tick from the frame that just ended, or the safety-net timeout.
+static void idleStep() {
+  if (!synced) {
+    return;
+  }
+
+  const int64_t now_us = esp_timer_get_time();
+  const int64_t late_us = now_us - next_frame_time_us;
+  if (late_us < 0) {
+    return; // not due yet; the frame-start timer is still armed
+  }
+  if (late_us > kMaxStartLateUs) {
+    ESP_LOGE(TAG, "OVERRUN by %lld us", (long long)late_us);
+    scheduleNextFrame(now_us);
+    return;
+  }
+
+  startFrame();
+  if (esp_timer_start_periodic(s_sample_timer, kPollPeriodUs) != ESP_OK) {
+    ESP_LOGE(TAG, "Failed to start poll timer");
+  }
+  measureStep(now_us);
 }
 
 void PositionEstimator_SensorTask(void *pvParameters) {
-  vTaskDelay(pdMS_TO_TICKS(100));
+  vTaskDelay(pdMS_TO_TICKS(50));
+  mag.setNominalPeriodUs(EMAG_MIN_SAMPLE_PERIOD_US);
 
-  mag.self_benchmark(1000, 1000);
-  // Read benchmark metrics if available and store nominal period in driver
-  if (mag.getBenchmarkMeanPeriodUs() > 0.0f) {
-    mag.setNominalPeriodUs((int64_t)mag.getBenchmarkMeanPeriodUs());
-    ESP_LOGI(TAG, "Mag benchmark: mean=%lld us, ref=%lld us",
-             (long long)mag.getNominalPeriodUs(),
-             mag.getBenchmarkReferenceTimeUs());
-  } else {
-    mag.setNominalPeriodUs(EMAG_MIN_SAMPLE_PERIOD_US);
-  }
-
-  // One-time diagnostic: confirms the RTOS tick granularity used by
-  // pdMS_TO_TICKS() in the idle-wait clamp below.
-  ESP_LOGI(TAG, "RTOS tick rate: %d Hz (%.3f ms/tick)", configTICK_RATE_HZ,
-           1000.0 / configTICK_RATE_HZ);
-
-  if (emag_frame_queue == NULL) {
-    ESP_LOGE(TAG, "emag_frame_queue not initialized");
+  if (!mag_initialized || emag_frame_queue == NULL || s_sync_queue == NULL) {
+    ESP_LOGE(TAG, "Sensor task started before PositionEstimator_Init()");
     vTaskDelete(NULL);
     return;
   }
@@ -579,221 +810,59 @@ void PositionEstimator_SensorTask(void *pvParameters) {
     return;
   }
 
-  const int64_t slot_us = 1000LL * (EMAG_FWD_ON_TIME_MS + EMAG_REV_ON_TIME_MS);
-  bool set_reset_done = false;
-
-  // Performance counters — logged per frame
-  uint32_t reads_attempted = 0;
-  uint32_t reads_stale = 0;
-
-  // DEBUG LOOP
-  // while (1) {
-  // mag.readMeasurement();
-  // float mx = mag.getFieldGaussX();
-  // float my = -mag.getFieldGaussY();
-  // float mz = -mag.getFieldGaussZ();
-  // ESP_LOGI(TAG, "Raw mag: X=%.3f Y=%.3f Z=%.3f", mx, my, mz);
-  // mag.setReset();
-  // vTaskDelay(pdMS_TO_TICKS(20));
-  // }
-
-  // Ends the current measurement frame: stops the timer, logs read stats,
-  // optionally queues the completed frame, and schedules the next frame slot.
-  auto endMeasuringFrame = [&](bool push_frame) {
-    esp_timer_stop(s_sample_timer);
-
-    float miss_pct =
-        (reads_attempted > 0) ? (100.0f * reads_stale / reads_attempted) : 0.0f;
-    ESP_LOGI(TAG, "Frame %s: %lu reads, %lu stale (%.1f%% miss)",
-             push_frame ? "complete" : "aborted", reads_attempted, reads_stale,
-             miss_pct);
-    reads_attempted = 0;
-    reads_stale = 0;
-    s_consec_stale = 0;
-
-    if (push_frame) {
-      current_frame.bg_x = avgX.avg();
-      current_frame.bg_y = avgY.avg();
-      current_frame.bg_z = avgZ.avg();
-      xQueueOverwrite(emag_frame_queue, &current_frame);
-    }
-
-    current_state = STATE_IDLE;
-    set_reset_done = false;
-    next_frame_time_us = nextFrameBoundaryAfter(esp_timer_get_time());
-  };
+  // Pick up a sync that was posted before this task was running.
+  xTaskNotify(s_sensor_task_handle, NOTIFY_NEW_SYNC, eSetBits);
 
   while (1) {
-    // ---- Block until timer notification (MEASURING) or timeout (IDLE) ----
-    if (current_state == STATE_MEASURING) {
-      // Timer drives precise wakeups; 50 ms is a safety-net fallback only
-      ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
-    } else {
-      // Timer is stopped in IDLE/SYNC_LOST — use timeout to service idle work
-      int64_t now_us = esp_timer_get_time();
-      int64_t idle_wait_raw_us =
-          synced ? (next_frame_time_us - now_us - 1000LL) : 10000LL;
-      int64_t idle_wait_us = idle_wait_raw_us;
-      if (idle_wait_us < 1000LL) {
-        idle_wait_us = 1000LL;
+    // Not yet synced: nothing to do until a sync arrives.
+    const TickType_t wait = (current_state == STATE_MEASURING)
+                                ? kMeasuringSafetyNetWait
+                                : (synced ? kIdleSafetyNetWait : portMAX_DELAY);
+    uint32_t events = 0;
+    xTaskNotifyWait(0, 0xFFFFFFFFu, &events, wait);
+
+    if (events & NOTIFY_NEW_SYNC) {
+      takeNewSync();
+      if (events == NOTIFY_NEW_SYNC) {
+        continue; // not a timer tick; don't add an extra sensor read
       }
-      if (idle_wait_us > 10000LL)
-        idle_wait_us = 10000LL;
-      ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(idle_wait_us / 1000));
     }
 
-    if (!mag_initialized)
-      continue;
-
-    int64_t current_micros = esp_timer_get_time();
-
     if (current_state == STATE_MEASURING) {
-      if (s_first_shot_pending) {
-        s_first_shot_pending = false;
-        int64_t period = mag.getNominalPeriodUs() > 0
-                             ? mag.getNominalPeriodUs()
-                             : EMAG_MIN_SAMPLE_PERIOD_US;
-        esp_timer_start_periodic(s_sample_timer, period);
-      }
-
-      reads_attempted++;
-      if (!mag.readMeasurement()) {
-        reads_stale++;
-        s_consec_stale++;
-
-        // Too many consecutive stale reads: toss this frame and re-anchor
-        // phase.
-        if (s_consec_stale >= EMAG_STALE_REALIGN_THRESHOLD) {
-          endMeasuringFrame(false);
-          recovery_needed = true;
-
-          // debug print error counts
-          uint32_t read_err, read_dupe;
-          mag.getErrorCounters(read_err, read_dupe);
-          ESP_LOGI(TAG, "Read error count: %u, Read duplicate count: %u",
-                   read_err, read_dupe);
-          mag.resetErrorCounters();
-          continue;
-        }
-
-        // Check if the current frame has elapsed even if the read was stale.
-        int64_t frame_elapsed_us = current_micros - frame_start_time_us;
-        uint8_t emag_index = (uint8_t)(frame_elapsed_us / slot_us);
-        if (emag_index >= EMAG_COUNT) {
-          endMeasuringFrame(true);
-          continue;
-        }
-        continue;
-      }
-
-      s_consec_stale = 0;
-
-      // Invert y and z to account for sensor orientation
-      float mx = mag.getFieldGaussX();
-      float my = -mag.getFieldGaussY();
-      float mz = -mag.getFieldGaussZ();
-
-      avgX.add(mx);
-      avgY.add(my);
-      avgZ.add(mz);
-
-      ESP_LOGD(
-          TAG,
-          "Raw mag: X=%.3f Y=%.3f Z=%.3f  |  Avg mag: X=%.3f Y=%.3f Z=%.3f", mx,
-          my, mz, avgX.avg(), avgY.avg(), avgZ.avg());
-
-      int64_t frame_elapsed_us = current_micros - frame_start_time_us;
-      uint8_t emag_index = (uint8_t)(frame_elapsed_us / slot_us);
-
-      if (emag_index >= EMAG_COUNT) {
-        endMeasuringFrame(true);
-        continue;
-      }
-
-      // Periodic timer keeps running — no re-arm needed
-      int64_t offset_us = frame_elapsed_us % slot_us;
-
-      // Forward active window (trim leading and trailing edges)
-      bool in_fwd =
-          (offset_us >= EMAG_TRIM_MS * 1000) &&
-          (offset_us < EMAG_FWD_ON_TIME_MS * 1000 - EMAG_TRIM_MS * 1000);
-
-      // Reverse active window
-      bool in_rev =
-          (offset_us >= (EMAG_FWD_ON_TIME_MS + EMAG_TRIM_MS) * 1000) &&
-          (offset_us <
-           (EMAG_FWD_ON_TIME_MS + EMAG_REV_ON_TIME_MS - EMAG_TRIM_MS) * 1000);
-
-      if (in_fwd || in_rev) {
-        EmagReading *r = &current_frame.readings[emag_index];
-        if (r->count < MAX_SAMPLES_PER_EMAG) {
-          r->x[r->count] = mx;
-          r->y[r->count] = my;
-          r->z[r->count] = mz;
-          r->is_forward[r->count] = in_fwd;
-          r->timestamp_us[r->count] = current_micros - frame_start_time_us;
-          r->count++;
-        }
-      }
+      measureStep(esp_timer_get_time());
     } else {
-      // ---- IDLE: background sampling + schedule the next frame start ----
-      // (STATE_SYNC_LOST is never entered; IDLE is the only non-MEASURING
-      // state)
-      if (mag.readMeasurement()) {
-        float mx = mag.getFieldGaussX();
-        float my = -mag.getFieldGaussY();
-        float mz = -mag.getFieldGaussZ();
-        avgX.add(mx);
-        avgY.add(my);
-        avgZ.add(mz);
-      }
-
-      if (!synced) {
-        continue;
-      }
-
-      int64_t time_left_us = next_frame_time_us - esp_timer_get_time();
-
-      // Missed the slot entirely — snap to the next frame boundary
-      if (time_left_us < 0) {
-        ESP_LOGE(TAG, "OVERRUN by %lld us", (long long)-time_left_us);
-        next_frame_time_us = nextFrameBoundaryAfter(esp_timer_get_time(), 1);
-        continue;
-      }
-
-      if (recovery_needed) {
-        recovery_needed = false;
-        mag.recoverDevice();
-        esp_rom_delay_us(10000); // THIS IS NECESSARY but maybe can be reduced
-      }
-
-      // Run set/reset once per idle period, only while there's slack before
-      // the frame start so it can't itself eat into the arming window below.
-      if (!set_reset_done && time_left_us > 5000LL) {
-        if (!mag.setReset()) {
-          ESP_LOGW(TAG, "Magnetometer set/reset failed");
-        }
-        set_reset_done = true;
-      }
-
-      time_left_us = next_frame_time_us - esp_timer_get_time();
-      if (!s_first_shot_pending && time_left_us <= EMAG_SAMPLE_TIME_US) {
-        if (time_left_us < 0)
-          time_left_us = 0;
-
-        frame_start_time_us = next_frame_time_us;
-        memset(&current_frame, 0, sizeof(current_frame));
-        current_state = STATE_MEASURING;
-        s_first_shot_pending = true;
-        esp_timer_start_once(s_sample_timer, time_left_us);
-        esp_rom_delay_us(2000); // THIS IS NECESSARY but maybe can be reduced
-      }
+      idleStep();
     }
   }
+}
 
-  esp_timer_stop(s_sample_timer);
-  esp_timer_delete(s_sample_timer);
-  mag.disableContinuousMode();
+void PositionEstimator_SetSyncTime(int64_t sync_time_us) {
+  // May be called from any task. Only posts the new anchor; the sensor task
+  // adopts it between frames.
+  static uint32_t s_sync_count = 0;
+  static int64_t s_prev_sync_pulse_time_us = 0;
+
+  const int64_t sync_pulse_us = sync_time_us + EMAG_SAMPLE_TIME_US;
+  const int64_t delta_from_prev_us =
+      (s_prev_sync_pulse_time_us != 0)
+          ? sync_pulse_us - s_prev_sync_pulse_time_us
+          : 0;
+  s_sync_count++;
+  ESP_LOGI(TAG,
+           "SYNC #%lu: new_sync_pulse=%lld us, delta_from_prev_sync=%lld us "
+           "(expect multiple of %d ms), lead_before_now=%lld us",
+           (unsigned long)s_sync_count, (long long)sync_pulse_us,
+           (long long)delta_from_prev_us, EMAG_FRAME_LEN_MS,
+           (long long)(sync_pulse_us - esp_timer_get_time()));
+  s_prev_sync_pulse_time_us = sync_pulse_us;
+
+  if (s_sync_queue == NULL) {
+    return;
+  }
+  xQueueOverwrite(s_sync_queue, &sync_pulse_us); // newest anchor wins
+  if (s_sensor_task_handle != NULL) {
+    xTaskNotify(s_sensor_task_handle, NOTIFY_NEW_SYNC, eSetBits);
+  }
 }
 
 void PositionEstimator_CalcTask(void *pvParameters) {
@@ -814,6 +883,7 @@ void PositionEstimator_CalcTask(void *pvParameters) {
       if (!computePositionFromFrameData(&frame, robot)) {
         ESP_LOGD(TAG, "Position computation failed for frame");
       }
+      debugPrintBinMagnitudes(&frame);
       ESP_LOGD(TAG, "================ END OF FRAME ================");
     }
     vTaskDelay(pdMS_TO_TICKS(5));
