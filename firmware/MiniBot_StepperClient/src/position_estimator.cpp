@@ -494,6 +494,12 @@ static bool computePositionFromFrameData(const EmagFrameData *frame,
   uint8_t valid_emag_count = processEmagReadings(frame, processed_data);
   ESP_LOGD(TAG, "Valid electromagnet readings: %u / %u", valid_emag_count,
            EMAG_COUNT);
+  
+  for (uint8_t i = 0, j = 0; i < EMAG_COUNT && j < 2; i++) {
+    if (processed_data[i].use_reading) {
+      Serial.println(i);
+    }
+  }
 
   ESP_LOGD(TAG, "========== IDENTIFY VALID EMAGS ==========");
   CalculatedPosition calculated_positions[3];
@@ -588,18 +594,19 @@ void PositionEstimator_SetSyncTime(int64_t sync_time_us) {
 }
 
 void PositionEstimator_SensorTask(void *pvParameters) {
-  vTaskDelay(pdMS_TO_TICKS(100));
+  vTaskDelay(pdMS_TO_TICKS(50));
 
-  mag.self_benchmark(1000, 1000);
-  // Read benchmark metrics if available and store nominal period in driver
-  if (mag.getBenchmarkMeanPeriodUs() > 0.0f) {
-    mag.setNominalPeriodUs((int64_t)mag.getBenchmarkMeanPeriodUs());
-    ESP_LOGI(TAG, "Mag benchmark: mean=%lld us, ref=%lld us",
-             (long long)mag.getNominalPeriodUs(),
-             mag.getBenchmarkReferenceTimeUs());
-  } else {
-    mag.setNominalPeriodUs(EMAG_MIN_SAMPLE_PERIOD_US);
-  }
+  // mag.self_benchmark(1000, 1000);
+  // // Read benchmark metrics if available and store nominal period in driver
+  // if (mag.getBenchmarkMeanPeriodUs() > 0.0f) {
+  //   mag.setNominalPeriodUs((int64_t)mag.getBenchmarkMeanPeriodUs());
+  //   ESP_LOGI(TAG, "Mag benchmark: mean=%lld us, ref=%lld us",
+  //            (long long)mag.getNominalPeriodUs(),
+  //            mag.getBenchmarkReferenceTimeUs());
+  // } else {
+  //   mag.setNominalPeriodUs(EMAG_MIN_SAMPLE_PERIOD_US);
+  // }
+  mag.setNominalPeriodUs(EMAG_MIN_SAMPLE_PERIOD_US);
 
   // One-time diagnostic: confirms the RTOS tick granularity used by
   // pdMS_TO_TICKS() in the idle-wait clamp below.
@@ -636,17 +643,6 @@ void PositionEstimator_SensorTask(void *pvParameters) {
   // Performance counters — logged per frame
   uint32_t reads_attempted = 0;
   uint32_t reads_stale = 0;
-
-  // DEBUG LOOP
-  // while (1) {
-  // mag.readMeasurement();
-  // float mx = mag.getFieldGaussX();
-  // float my = -mag.getFieldGaussY();
-  // float mz = -mag.getFieldGaussZ();
-  // ESP_LOGI(TAG, "Raw mag: X=%.3f Y=%.3f Z=%.3f", mx, my, mz);
-  // mag.setReset();
-  // vTaskDelay(pdMS_TO_TICKS(20));
-  // }
 
   // Ends the current measurement frame: stops the timer, logs read stats,
   // optionally queues the completed frame, and schedules the next frame slot.
@@ -720,7 +716,8 @@ void PositionEstimator_SensorTask(void *pvParameters) {
       }
 
       reads_attempted++;
-      if (!mag.readMeasurement()) {
+      const bool read_ok = mag.readMeasurement();
+      if (!read_ok) {
         reads_stale++;
         s_consec_stale++;
 
@@ -825,12 +822,12 @@ void PositionEstimator_SensorTask(void *pvParameters) {
       if (recovery_needed) {
         recovery_needed = false;
         mag.recoverDevice();
-        esp_rom_delay_us(9000); // THIS IS NECESSARY but maybe can be reduced
+        set_reset_done = true; // recovery also calls set/reset
       }
 
       // Run set/reset once per idle period, only while there's slack before
       // the frame start so it can't itself eat into the arming window below.
-      if (!set_reset_done && time_left_us > 5000LL) {
+      if (!set_reset_done && time_left_us > 10000LL) {
         if (!mag.setReset()) {
           ESP_LOGW(TAG, "Magnetometer set/reset failed");
         }

@@ -339,7 +339,7 @@ bool MMC5633NJL::recoverDevice() {
     ESP_LOGE(TAG, "Soft reset write failed");
     return false;
   }
-  vTaskDelay(pdMS_TO_TICKS(25));
+  vTaskDelay(pdMS_TO_TICKS(12));  // Tested - unreliable restarts under 10ms
 
   if (!setReset()) {
     ESP_LOGE(TAG, "Set/reset failed during recovery");

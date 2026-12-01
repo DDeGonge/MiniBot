@@ -15,7 +15,7 @@
 #define STATUS_LED_RED_PIN 4
 
 // Timing parameters (milliseconds)
-#define EMAG_FRAME_LEN_MS 350 // Total frame length
+#define EMAG_FRAME_LEN_MS 500 // Total frame length
 #define EMAG_COUNT 20         // Number of electromagnets in pattern
 #define EMAG_FWD_ON_TIME_MS 6 // How long forward power is applied
 #define EMAG_REV_ON_TIME_MS 6 // How long reverse power is applied
@@ -91,11 +91,6 @@ const uint8_t EMAG_CONFIG[EMAG_COUNT][3] = {
     {2,  false, true},
     {15, false, true}
 };
-// const uint8_t EMAG_CONFIG[EMAG_COUNT][3] = {
-//     {8,  true,  true},
-//     {9,  true,  true},
-//     {10, true,  true}
-// };
 
 // ============= Joystick Configuration =============
 #if ENABLE_JOYSTICK_MODE
