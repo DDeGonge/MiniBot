@@ -2,7 +2,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <esp_wifi.h>
-#if ENABLE_JOYSTICK_MODE
+#ifdef ENABLE_JOYSTICK_MODE
 #include "JoystickTask.h"
 #endif
 #include "ESPNowTask.h"
@@ -47,7 +47,7 @@ void setup() {
   // Initialize ESP-NOW
   initESPNow();
 
-#if ENABLE_JOYSTICK_MODE
+#ifdef ENABLE_JOYSTICK_MODE
   initJoystick();
   DEBUG_PRINTLN("Running in JOYSTICK MODE");
 #endif
@@ -59,7 +59,7 @@ void setup() {
   initLEDStatus();
 
 // Create FreeRTOS Tasks
-#if ENABLE_JOYSTICK_MODE
+#ifdef ENABLE_JOYSTICK_MODE
   xTaskCreatePinnedToCore(joystickTask,        // Task function
                           "Joystick Task",     // Task name
                           4096,                // Stack size (bytes)

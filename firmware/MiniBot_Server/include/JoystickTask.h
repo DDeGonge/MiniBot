@@ -7,7 +7,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
-#if ENABLE_JOYSTICK_MODE
+#ifdef ENABLE_JOYSTICK_MODE
 
 // Task handle
 extern TaskHandle_t joystickTaskHandle;

@@ -6,8 +6,8 @@
 #define SERIAL_BAUD_RATE 921600
 
 // System config flags
-#define ENABLE_JOYSTICK_MODE false
-#define ENABLE_DEBUG_PRINTS false
+// #define ENABLE_JOYSTICK_MODE
+// #define ENABLE_DEBUG_PRINTS
 
 // Random GPIO
 #define STATUS_LED_WHITE_PIN 16
@@ -70,7 +70,7 @@ const uint8_t EMAG_CONFIG[EMAG_COUNT][3] = {
 };
 
 // ============= Joystick Configuration =============
-#if ENABLE_JOYSTICK_MODE
+#ifdef ENABLE_JOYSTICK_MODE
 
 #define JOYSTICK_TARGET_ID 0xFF // Broadcast ID for all robots
 
@@ -100,7 +100,7 @@ const uint8_t EMAG_CONFIG[EMAG_COUNT][3] = {
 
 #endif // ENABLE_JOYSTICK_MODE
 
-#if ENABLE_DEBUG_PRINTS
+#ifdef ENABLE_DEBUG_PRINTS
 #define DEBUG_PRINTLN(x) Serial.println(x)
 #define DEBUG_PRINTF(fmt, ...) Serial.printf(fmt, ##__VA_ARGS__)
 #else
