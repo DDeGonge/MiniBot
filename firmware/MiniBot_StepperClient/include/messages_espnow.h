@@ -13,6 +13,7 @@ typedef enum {
   MSG_TYPE_MAG_FIELD_RESPONSE = 6,
   MSG_TYPE_POS_SYNC_COMMAND = 7,
   MSG_TYPE_POS_SYNC = 8,
+  MSG_TYPE_CONFIGURE = 9,
 } EspNowMessageType;
 
 typedef enum {
@@ -94,5 +95,18 @@ typedef struct __attribute__((packed)) {
   float field_y_gauss;
   float field_z_gauss;
 } MagneticFieldResponse;
+
+typedef struct __attribute__((packed)) {
+  uint8_t responderID;
+  uint8_t msg_type;
+  uint32_t timestamp;
+  bool force_update;
+  uint16_t emag_count;
+  uint16_t emag_frame_len_ms;
+  uint16_t emag_fwd_on_ms;
+  uint16_t emag_rev_on_ms;
+  uint16_t cmdwindow_period_ms;
+  uint16_t cmdwindow_active_ms;
+} Configure;
 
 #endif // __MESSAGES_ESPNOW_H__

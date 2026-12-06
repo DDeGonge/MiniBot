@@ -113,10 +113,7 @@
 #define WIFI_CHANNEL 6 // WiFi channel for ESP-NOW
 #define WIFI_POWER WIFI_POWER_8_5dBm
 
-// EXPERIMENTAL power saving config through duty cycling radio
-#define ESPNOW_WAKE_WINDOW_MS 4    // Radio-on time per duty cycle
-#define ESPNOW_WAKE_INTERVAL_MS 40 // Duty cycle period
-#define SYNC_DUTY_CYCLE_TIMEOUT_MS 30000 // Disable feature if sync goes stale
+#define SYNC_DUTY_CYCLE_TIMEOUT_MS 30000 // Disable wake window if sync goes stale
 
 // ============================================================================
 // Electromagnet Positioning System Configuration
@@ -149,22 +146,14 @@
       {375.9f, 352.3f},  /* EMAG 19 */                                         \
   }
 
-// Electromagnet frame timing setup
-#define EMAG_FRAME_LEN_MS 300 // Total frame length
-#define EMAG_COUNT 20         // Number of electromagnets in platform
-#define EMAG_FWD_ON_TIME_MS 6 // How long forward power is applied
-#define EMAG_REV_ON_TIME_MS 6 // How long reverse power is applied
+// Electromagnet frame timing setup, most vars setup by server
 #define EMAG_TRIM_MS 1.0 // Samples this close to state changes are ignored
-static_assert(EMAG_COUNT * (EMAG_FWD_ON_TIME_MS + EMAG_REV_ON_TIME_MS) <=
-                  EMAG_FRAME_LEN_MS,
-              "EMAG slot time * EMAG_COUNT exceeds EMAG_FRAME_LEN_MS");
 
 // Sampling
 #define EMAG_MIN_SAMPLE_PERIOD_US 1100 // 1 kHz nominal
 #define EMAG_SAMPLE_TIME_US 700 // Sensor read delay, needed for time sync
-#define MAX_SAMPLES_PER_EMAG                                                   \
-  ((EMAG_FWD_ON_TIME_MS + EMAG_REV_ON_TIME_MS) * 1000 /                        \
-   EMAG_MIN_SAMPLE_PERIOD_US)
+#define MAX_SAMPLES_PER_EMAG 20 // increase this if using longer mag on times
+#define MAX_EMAGS_SUPPORTED 20  // For initialization of some arrays
 
 // Stale-read realignment
 #define EMAG_STALE_REALIGN_THRESHOLD                                           \

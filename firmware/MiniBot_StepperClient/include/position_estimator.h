@@ -16,7 +16,7 @@ struct EmagReading {
 };
 
 struct EmagFrameData {
-  EmagReading readings[EMAG_COUNT];
+  EmagReading readings[MAX_EMAGS_SUPPORTED];
   float bg_x;
   float bg_y;
   float bg_z;
@@ -99,5 +99,12 @@ bool PositionEstimator_GetLatestMagneticField(float *x, float *y, float *z);
  * frame start
  */
 void PositionEstimator_SetSyncTime(int64_t sync_time_us);
+
+/**
+ * Setup parameters defined by server
+ *
+ */
+bool configure_frames(bool force, uint16_t emag_count, uint16_t emag_frame_len_ms, uint16_t emag_fwd_on_ms, uint16_t emag_rev_on_ms);
+
 
 #endif // __POSITION_ESTIMATOR_H__

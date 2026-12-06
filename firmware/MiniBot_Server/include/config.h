@@ -19,6 +19,11 @@
 #define EMAG_FWD_ON_TIME_MS 6 // How long forward power is applied
 #define EMAG_REV_ON_TIME_MS 6 // How long reverse power is applied
 
+// Configuration math check
+static_assert(EMAG_COUNT * (EMAG_FWD_ON_TIME_MS + EMAG_REV_ON_TIME_MS) <=
+              EMAG_FRAME_LEN_MS,
+          "EMAG slot time * EMAG_COUNT exceeds EMAG_FRAME_LEN_MS");
+
 // Single electromagnet hold test (>253 from the Coordinator)
 #define EMAG_TEST_MIN_MS 1     // Shortest allowed hold
 #define EMAG_TEST_MAX_MS 5000  // Hard cap on the hold time: 5 s

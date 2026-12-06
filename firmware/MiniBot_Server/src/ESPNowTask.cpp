@@ -532,34 +532,65 @@ void espNowTask(void *parameter) {
         }
 
         // Collect ACK/NACK responses for 5 * EMAG_FRAME_LEN_MS
-        uint32_t collectStart = millis();
-        while ((millis() - collectStart) < (5 * EMAG_FRAME_LEN_MS)) {
-          AckMessage ack;
-          if (xQueueReceive(ackQueue, &ack, pdMS_TO_TICKS(5)) == pdPASS) {
-            if (ack.msg_type == MSG_TYPE_ACK_MESSAGE) {
-              DEBUG_PRINTF("Sync ACK from robot 0x%02X\n", ack.responderID);
-              GUIStatus syncStatus = {};
-              syncStatus.targetID = ack.responderID;
-              syncStatus.ackReceived = true;
-              syncStatus.batteryVoltage = -1.0f;
-              syncStatus.syncStatus = 1;
-              broadcastStatus(syncStatus);
-            }
-          }
-          NackMessage nack;
-          if (xQueueReceive(nackQueue, &nack, 0) == pdPASS) {
-            if (nack.msg_type == MSG_TYPE_NACK_MESSAGE) {
-              DEBUG_PRINTF("Sync NACK from robot 0x%02X (err=%d)\n",
-                           nack.responderID, nack.err_type);
-              GUIStatus syncStatus = {};
-              syncStatus.targetID = nack.responderID;
-              syncStatus.ackReceived = false;
-              syncStatus.batteryVoltage = -1.0f;
-              syncStatus.syncStatus = 2;
-              broadcastStatus(syncStatus);
-            }
-          }
-          DEBUG_PRINTLN("Sync response collection window closed");
+        // TODO not sure if I really want or need to collect 36 acks everytime
+        // uint32_t collectStart = millis();
+        // while ((millis() - collectStart) < (5 * EMAG_FRAME_LEN_MS)) {
+        //   AckMessage ack;
+        //   if (xQueueReceive(ackQueue, &ack, pdMS_TO_TICKS(5)) == pdPASS) {
+        //     if (ack.msg_type == MSG_TYPE_ACK_MESSAGE) {
+        //       DEBUG_PRINTF("Sync ACK from robot 0x%02X\n", ack.responderID);
+        //       GUIStatus syncStatus = {};
+        //       syncStatus.targetID = ack.responderID;
+        //       syncStatus.ackReceived = true;
+        //       syncStatus.batteryVoltage = -1.0f;
+        //       syncStatus.syncStatus = 1;
+        //       broadcastStatus(syncStatus);
+        //     }
+        //   }
+        //   NackMessage nack;
+        //   if (xQueueReceive(nackQueue, &nack, 0) == pdPASS) {
+        //     if (nack.msg_type == MSG_TYPE_NACK_MESSAGE) {
+        //       DEBUG_PRINTF("Sync NACK from robot 0x%02X (err=%d)\n",
+        //                    nack.responderID, nack.err_type);
+        //       GUIStatus syncStatus = {};
+        //       syncStatus.targetID = nack.responderID;
+        //       syncStatus.ackReceived = false;
+        //       syncStatus.batteryVoltage = -1.0f;
+        //       syncStatus.syncStatus = 2;
+        //       broadcastStatus(syncStatus);
+        //     }
+        //   }
+        //   DEBUG_PRINTLN("Sync response collection window closed");
+        // }
+
+        // PosSync operation complete: push the server's emag / command-window
+        // settings to every bot so they can configure themselves if needed.
+        Configure cfg;
+        cfg.responderID = 0xFF; // Broadcast ID for all robots
+        cfg.msg_type = MSG_TYPE_CONFIGURE;
+        cfg.timestamp = (uint32_t)esp_timer_get_time();
+        cfg.force_update = false; // Always false for now
+        cfg.emag_count = EMAG_COUNT;
+        cfg.emag_frame_len_ms = EMAG_FRAME_LEN_MS;
+        cfg.emag_fwd_on_ms = EMAG_FWD_ON_TIME_MS;
+        cfg.emag_rev_on_ms = EMAG_REV_ON_TIME_MS;
+        cfg.cmdwindow_period_ms = CMD_WINDOW_PERIOD_MS;
+        cfg.cmdwindow_active_ms = CMD_WINDOW_LEN_MS;
+
+        DEBUG_PRINTF("Sending Configure to all units (emags=%d frame=%dms "
+                     "fwd=%dms rev=%dms window=%dms/%dms)\n",
+                     cfg.emag_count, cfg.emag_frame_len_ms, cfg.emag_fwd_on_ms,
+                     cfg.emag_rev_on_ms, cfg.cmdwindow_period_ms,
+                     cfg.cmdwindow_active_ms);
+
+        beginTxWindow();
+        result = esp_now_send(broadcastAddress, (uint8_t *)&cfg, sizeof(cfg));
+        endTxWindow();
+
+        if (result == ESP_OK) {
+          DEBUG_PRINTLN("Configure broadcast sent");
+        } else {
+          DEBUG_PRINTF("Configure send failed: %d\n", result);
         }
       } // End of command type check
     }

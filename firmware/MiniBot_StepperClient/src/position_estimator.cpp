@@ -18,6 +18,12 @@ static RollingAverage<10> avgY;
 static RollingAverage<10> avgZ;
 static bool mag_initialized = false;
 
+static bool configured = false;
+static uint16_t EMAG_FRAME_LEN_MS = 0; // Total frame length
+static uint16_t EMAG_COUNT = 0;         // Number of electromagnets in platform
+static uint16_t EMAG_FWD_ON_TIME_MS = 0; // How long forward power is applied
+static uint16_t EMAG_REV_ON_TIME_MS = 0; // How long reverse power is applied
+
 static EmagFrameData current_frame;
 static PositionEstState current_state = STATE_IDLE;
 // sync_pulse_time_us anchors an absolute grid of EMAG_FRAME_LEN_MS-spaced
@@ -76,6 +82,15 @@ bool PositionEstimator_GetLatestMagneticField(float *x, float *y, float *z) {
   *y = avgY.avg();
   *z = avgZ.avg();
   return true;
+}
+
+bool configure_frames(bool force, uint16_t emag_count, uint16_t emag_frame_len_ms, uint16_t emag_fwd_on_ms, uint16_t emag_rev_on_ms) {
+  if ((configured == false) || (force == true)) {
+    EMAG_FRAME_LEN_MS = emag_frame_len_ms;
+    EMAG_COUNT = emag_count;
+    EMAG_FWD_ON_TIME_MS = emag_fwd_on_ms;
+    EMAG_REV_ON_TIME_MS = emag_rev_on_ms;
+  }
 }
 
 static void trimAndAverageSamples(const EmagReading *reading, float *avg_x,
