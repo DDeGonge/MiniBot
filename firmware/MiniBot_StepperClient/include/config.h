@@ -150,7 +150,7 @@
   }
 
 // Electromagnet frame timing setup
-#define EMAG_FRAME_LEN_MS 500 // Total frame length
+#define EMAG_FRAME_LEN_MS 300 // Total frame length
 #define EMAG_COUNT 20         // Number of electromagnets in platform
 #define EMAG_FWD_ON_TIME_MS 6 // How long forward power is applied
 #define EMAG_REV_ON_TIME_MS 6 // How long reverse power is applied
@@ -160,7 +160,7 @@ static_assert(EMAG_COUNT * (EMAG_FWD_ON_TIME_MS + EMAG_REV_ON_TIME_MS) <=
               "EMAG slot time * EMAG_COUNT exceeds EMAG_FRAME_LEN_MS");
 
 // Sampling
-#define EMAG_MIN_SAMPLE_PERIOD_US 1020 // 1 kHz nominal
+#define EMAG_MIN_SAMPLE_PERIOD_US 1100 // 1 kHz nominal
 #define EMAG_SAMPLE_TIME_US 700 // Sensor read delay, needed for time sync
 #define MAX_SAMPLES_PER_EMAG                                                   \
   ((EMAG_FWD_ON_TIME_MS + EMAG_REV_ON_TIME_MS) * 1000 /                        \

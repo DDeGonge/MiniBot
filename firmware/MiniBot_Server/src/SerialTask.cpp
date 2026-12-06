@@ -268,6 +268,7 @@ void initSerial() {
 }
 
 void serialTask(void *parameter) {
+  initSerial();
   for (;;) {
     // --- Outbound: drain pythonStatusQueue, batch into one buffer, single
     // write ---

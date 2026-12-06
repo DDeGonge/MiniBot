@@ -7,7 +7,6 @@
 
 // System config flags
 #define ENABLE_JOYSTICK_MODE false
-#define ENABLE_WEB_GUI true
 #define ENABLE_DEBUG_PRINTS false
 
 // Random GPIO
@@ -15,7 +14,7 @@
 #define STATUS_LED_RED_PIN 4
 
 // Timing parameters (milliseconds)
-#define EMAG_FRAME_LEN_MS 500 // Total frame length
+#define EMAG_FRAME_LEN_MS 300 // Total frame length
 #define EMAG_COUNT 20         // Number of electromagnets in pattern
 #define EMAG_FWD_ON_TIME_MS 6 // How long forward power is applied
 #define EMAG_REV_ON_TIME_MS 6 // How long reverse power is applied
@@ -47,28 +46,6 @@ const uint8_t EMAG_DIR_PIN = 32;
 // Enable pins are native GPIO numbers; when the enable pin sits on the IO
 // expander, Port A is 0-7 and Port B is 8-15. flip direction makes "forward"
 // correct for how that electromagnet is mounted (the direction pin is shared).
-// const uint8_t EMAG_CONFIG[EMAG_COUNT][3] = {
-//     {8,  true,  false},
-//     {9,  true,  false},
-//     {10, true,  false},
-//     {11, true,  true},
-//     {12, true,  true},
-//     {13, true,  false},
-//     {14, true,  false},
-//     {15, true,  false},
-//     {13, false, false}, // from here down not installed yet
-//     {12, false, false},
-//     {7,  true,  false},
-//     {6,  true,  false},
-//     {5,  true,  false},
-//     {4,  true,  false},
-//     {3,  true,  false},
-//     {2,  true,  false},
-//     {1,  true,  false},
-//     {0,  true,  false},
-//     {2,  false, false},
-//     {15, false, false}
-// };
 const uint8_t EMAG_CONFIG[EMAG_COUNT][3] = {
     {8,  true,  true},
     {9,  true,  true},
