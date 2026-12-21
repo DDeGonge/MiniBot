@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+#define EMAG_MAX_POSITION_ROWS 20
+
 typedef enum {
   MSG_TYPE_MOT_TEST_COMMAND = 0,
   MSG_TYPE_POSITION_COMMAND = 1,
@@ -107,6 +109,7 @@ typedef struct __attribute__((packed)) {
   uint16_t emag_rev_on_ms;
   uint16_t cmdwindow_period_ms;
   uint16_t cmdwindow_active_ms;
+  float emag_xy_mm[EMAG_MAX_POSITION_ROWS][2];
 } Configure;
 
 #endif // __MESSAGES_ESPNOW_H__

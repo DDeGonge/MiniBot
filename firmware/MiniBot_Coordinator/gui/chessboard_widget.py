@@ -299,8 +299,8 @@ class ChessBoardWidget(QWidget):
                 pa_y = row * s
                 cx, cy = self._pa_to_canvas(pa_x, pa_y)
 
-                # Checkerboard: light if (row+col) even
-                light = (row + col) % 2 == 0
+                # Checkerboard: light if (row+col) odd
+                light = (row + col) % 2 == 1
                 color = QColor(
                     GUI.LIGHT_SQUARE_COLOR if light else GUI.DARK_SQUARE_COLOR
                 )

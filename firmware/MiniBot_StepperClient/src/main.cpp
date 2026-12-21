@@ -70,7 +70,7 @@ static bool create_tasks(void) {
   ESP_LOGI(TAG, "ESP-NOW Communicator task created successfully");
 
   task_created =
-      xTaskCreate(PositionEstimator_SensorTask, "PositionEstimatorSensor", 4096,
+      xTaskCreate(PositionEstimator_SensorTask, "PositionEstimatorSensor", 8192,
                   (void *)&robot, POSITION_EST_SENSOR_PRIORITY,
                   &position_estimator_sensor_task_handle);
   if (task_created != pdPASS) {

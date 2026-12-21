@@ -4,6 +4,10 @@
 #include "config.h"
 #include <esp_timer.h>
 
+// The Configure payload carries one (x, y) row per electromagnet.
+static_assert(EMAG_COUNT <= EMAG_MAX_POSITION_ROWS,
+              "EMAG_COUNT exceeds emag_xy_mm rows in Configure");
+
 // Task handle
 TaskHandle_t espNowTaskHandle = NULL;
 
@@ -576,6 +580,12 @@ void espNowTask(void *parameter) {
         cfg.emag_rev_on_ms = EMAG_REV_ON_TIME_MS;
         cfg.cmdwindow_period_ms = CMD_WINDOW_PERIOD_MS;
         cfg.cmdwindow_active_ms = CMD_WINDOW_LEN_MS;
+        // Pack each electromagnet's (x, y) position from EMAG_CONFIG columns
+        // 3 and 4 into the Configure payload.
+        for (int i = 0; i < EMAG_COUNT; i++) {
+          cfg.emag_xy_mm[i][0] = EMAG_CONFIG[i][3];
+          cfg.emag_xy_mm[i][1] = EMAG_CONFIG[i][4];
+        }
 
         DEBUG_PRINTF("Sending Configure to all units (emags=%d frame=%dms "
                      "fwd=%dms rev=%dms window=%dms/%dms)\n",

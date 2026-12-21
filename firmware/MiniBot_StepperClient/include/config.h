@@ -8,10 +8,10 @@
 // Set to DEBUG (4) to enable verbose debug output for a component.
 // Set to INFO (3) for normal operation.
 
-#define LOG_LEVEL_MAIN 3
-#define LOG_LEVEL_BATTERY 3
-#define LOG_LEVEL_DEVICE_ID 3
-#define LOG_LEVEL_ESPNOW 3
+#define LOG_LEVEL_MAIN 4
+#define LOG_LEVEL_BATTERY 4
+#define LOG_LEVEL_DEVICE_ID 4
+#define LOG_LEVEL_ESPNOW 4
 #define LOG_LEVEL_KINEMATICS 3
 #define LOG_LEVEL_POS_EST 4
 #define LOG_LEVEL_MMC5633 3

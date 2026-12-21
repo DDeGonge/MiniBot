@@ -47,31 +47,32 @@ static_assert(EMAG_COUNT * (EMAG_FWD_ON_TIME_MS + EMAG_REV_ON_TIME_MS) <=
 // Shared GPIO pin for electromagnet direction
 const uint8_t EMAG_DIR_PIN = 32;
 
-// Per-electromagnet config rows: { enable pin, on IO expander, flip direction }
+// Per-electromagnet config rows
+// { enable pin, on IO expander, flip direction, xpos_mm, ypos_mm }
 // Enable pins are native GPIO numbers; when the enable pin sits on the IO
 // expander, Port A is 0-7 and Port B is 8-15. flip direction makes "forward"
 // correct for how that electromagnet is mounted (the direction pin is shared).
-const uint8_t EMAG_CONFIG[EMAG_COUNT][3] = {
-    {8,  true,  true},
-    {9,  true,  true},
-    {10, true,  true},
-    {11, true,  false},
-    {12, true,  false},
-    {13, true,  true},
-    {14, true,  true},
-    {15, true,  true},
-    {13, false, true}, // from here down not installed yet
-    {12, false, true},
-    {7,  true,  true},
-    {6,  true,  true},
-    {5,  true,  true},
-    {4,  true,  true},
-    {3,  true,  true},
-    {2,  true,  true},
-    {1,  true,  true},
-    {0,  true,  true},
-    {2,  false, true},
-    {15, false, true}
+const float EMAG_CONFIG[EMAG_COUNT][5] = {
+    {8,  true,  true,  23.9f,  47.5f},   // 0
+    {9,  true,  true,  -20.1f, 123.7f},  // 1
+    {10, true,  true,  23.9f,  199.9f},  // 2
+    {11, true,  false, -20.1f, 276.1f},  // 3
+    {12, true,  false, 23.9f,  352.3f},  // 4
+    {13, true,  true,  111.9f, 47.5f},   // 5
+    {14, true,  true,  111.9f, 199.9f},  // 6
+    {15, true,  true,  111.9f, 352.3f},  // 7
+    {13, false, false, 155.9f, 123.7f},  // 8
+    {12, false, false, 155.9f, 276.1f},  // 9
+    {7,  true,  true,  287.9f, 47.5f},   // 10
+    {6,  true,  false, 243.9f, 123.7f},  // 11
+    {5,  true,  false,  287.9f, 199.9f}, // 12
+    {4,  true,  false,  243.9f, 276.1f}, // 13
+    {3,  true,  false,  287.9f, 352.3f}, // 14
+    {2,  true,  false,  375.9f, 47.5f},  // 15
+    {1,  true,  true,  419.9f, 123.7f},  // 16
+    {0,  true,  false,  375.9f, 199.9f}, // 17
+    {2,  false, false,  419.9f, 276.1f}, // 18
+    {15, false, true,  375.9f, 352.3f}   // 19
 };
 
 // ============= Joystick Configuration =============

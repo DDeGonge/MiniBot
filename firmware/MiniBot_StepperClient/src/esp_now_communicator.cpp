@@ -32,7 +32,7 @@ static uint16_t last_accepted_seq_num = 0;
 static bool seq_num_initialized = false;
 
 // Server managed settings
-static bool esp_wake_configured = false;
+static bool esp_settings_configured = false;
 static uint16_t esp_wake_window_ms = 0;  // Radio-on time per duty cycle
 static uint16_t esp_wake_period_ms = 0;  // Duty cycle period len
 
@@ -419,19 +419,23 @@ static void esp_now_message_handler(const uint8_t *mac_addr,
     ESP_LOGD(TAG, "Received Configure request");
     // NO ACK NEEDED
 
-    // Configure params from other files first
-    Configure *config_data = (Configure *)data;
-    configure_frames(config_data->force_update, \
-      config_data->emag_count,\
-      config_data->emag_frame_len_ms, \
-      config_data->emag_fwd_on_ms, \
-      config_data->emag_rev_on_ms);
-    
-    // Then configure some internal params
-    if ((esp_wake_configured == false) || (config_data->force_update)) {
-      esp_wake_window_ms = config_data->cmdwindow_active_ms;
-      esp_wake_period_ms = config_data->cmdwindow_period_ms;
-    } 
+    // Check if update needed
+    bool force_update = data[3];
+    if ((esp_settings_configured == false) || (force_update == true)) {
+      Configure *config_data = (Configure *)data;
+      configure_frames(config_data->emag_count,\
+        config_data->emag_frame_len_ms, \
+        config_data->emag_fwd_on_ms, \
+        config_data->emag_rev_on_ms);
+      
+      // Then configure some internal params
+      if ((esp_settings_configured == false) || (config_data->force_update)) {
+        esp_wake_window_ms = config_data->cmdwindow_active_ms;
+        esp_wake_period_ms = config_data->cmdwindow_period_ms;
+        set_duty_cycle(false);  // disable cycling to ensure new parameters are used
+      } 
+    }
+
     break;
   }
 
