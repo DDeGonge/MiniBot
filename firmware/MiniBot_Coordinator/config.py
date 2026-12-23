@@ -13,10 +13,10 @@ class BOARD:
     NUM_SQUARES = 8  # 8×8 board
     PLAYING_AREA_MM = SQUARE_SIZE_MM * NUM_SQUARES  # 400 mm
 
-    BORDER_TOP_MM = 10
-    BORDER_BOTTOM_MM = 10
-    BORDER_LEFT_MM = 100
-    BORDER_RIGHT_MM = 100
+    BORDER_TOP_MM = 15
+    BORDER_BOTTOM_MM = 15
+    BORDER_LEFT_MM = 60
+    BORDER_RIGHT_MM = 60
 
     # Total canvas in mm (logical coordinate space)
     CANVAS_WIDTH_MM = PLAYING_AREA_MM + BORDER_LEFT_MM + BORDER_RIGHT_MM  # 650
@@ -240,13 +240,31 @@ class COMM:
 
     DELIMITER = ","
 
+    # Piece IDs are transmitted as two uppercase hex digits (e.g. 0x1A -> "1A"),
+    # matching every UI surface (Piece.id_hex, tracker column, hex spinboxes)
+    # and the ACK fast-path parser.  Change this only together with the parse
+    # side and the ESP32 firmware.
+    ID_FORMAT = "02X"
+
+    # Hard upper bound on a single commanded move duration (ms).  Enforced by
+    # build_position_command so a bad planner estimate cannot stall a wave.
+    MAX_DURATION_MS = 30000
+
+    # Minimum gap between two frames written to the wire (ms).  Without it a
+    # rotate frame and its translate frame land in the same read burst, so the
+    # firmware starts the translate before the turn has finished.  Set to 0 to
+    # disable pacing.
+    SEND_FRAME_SPACING_MS = 20
+
     # Serial read timeout (seconds) — controls how often worker checks stop flag
     READ_TIMEOUT_S = 0.05
 
-    # If the outgoing send queue exceeds this many frames, drop the oldest
-    # ones and flush the receive buffer to avoid processing stale responses.
+    # Backpressure WARNING threshold only.  Exceeding it is reported loudly but
+    # queued frames are NEVER destroyed — dropping them is what made every
+    # command after the first one disappear on hardware.
     SEND_QUEUE_MAX_DEPTH = 4
-    # If the receive buffer holds more than this many bytes, discard it.
+    # If the incomplete-line carry buffer grows beyond this many bytes without
+    # a newline, warn (the buffer is still kept; flushing it corrupts ACKs).
     RX_FLUSH_THRESHOLD_BYTES = 512
 
 
@@ -315,8 +333,32 @@ class PLANNING:
     DEFAULT_PLANNER = "Enhanced Conflict"
 
     # Move duration defaults
-    DEFAULT_MOVE_DURATION_MS = 3000
-    HOME_MOVE_DURATION_MS = 5000
+    #
+    # IMPORTANT: the wire carries a *time budget*, not a speed.  The firmware
+    # derives velocity as ``distance_mm / duration_ms``, so duration_ms is the
+    # only speed control available to the coordinator.  Every duration must be
+    # derived from the segment length at NOMINAL_SPEED_MM_S; stamping a fixed
+    # duration onto a short segment makes the robot crawl.
+    DEFAULT_MOVE_DURATION_MS = 3000  # fallback when a command carries no duration
+
+    # Single source of truth for robot speed (mm/s).  Planner durations and
+    # the simulator both derive from this value.
+    NOMINAL_SPEED_MM_S = 100.0
+
+    # Segments shorter than this are settle/nudge moves rather than real travel
+    # moves; only they may carry the fixed MIN_MOVE_MS floor.
+    MIN_SEGMENT_MM = 20.0
+    MIN_MOVE_MS = 250  # floor for settle moves only (never applied to travel)
+
+    # Upper bound on a single commanded segment.  At NOMINAL_SPEED_MM_S this
+    # only binds for distances beyond the whole canvas, so it guards against
+    # pathological durations without ever speeding a robot up in practice.
+    MAX_MOVE_DURATION_MS = 10000
+
+    # DEPRECATED: previously stamped onto every home / graveyard / FEN command,
+    # which made a 50 mm move crawl at 10 mm/s.  Kept only as an alias of the
+    # per-segment cap below so old references keep resolving.
+    HOME_MOVE_DURATION_MS = MAX_MOVE_DURATION_MS
 
     # SwarmPlanner tuning (retired — kept for reference)
     # SWARM_GRID_MM, SWARM_MAX_ITER, SWARM_MAX_STALLS removed
@@ -332,6 +374,15 @@ class PLANNING:
     CONFLICT_DETOUR_HOLD_ITERS = 3
     CONFLICT_MAX_DETOUR_CHAIN = 10
     CONFLICT_SERIAL_WAVE_SLACK_MS = 300
+    # Extra inter-wave gap that scales with the wave duration instead of being
+    # a fixed constant: at higher nominal speeds a fixed 300 ms is too small
+    # for the firmware to ramp, settle and report back.
+    CONFLICT_SERIAL_WAVE_SLACK_FRACTION = 0.25
+
+    # Heading error small enough that a separate rotate frame is pointless.
+    # Emitting a rotate frame for a ~0° turn sends a zero-distance command,
+    # which asks the firmware to drive at 0 mm/s for the whole rotate duration.
+    ROTATE_TOLERANCE_DEG = 5.0
     CONFLICT_DEBUG_LOGGING = True
     CONFLICT_ENABLE_UNSTICK = True
     CONFLICT_UNSTICK_GAP_MM = 5.0
@@ -407,8 +458,13 @@ class ELECTROMAGNETS:
 # SIMULATOR — software-in-the-loop motion simulator
 # ---------------------------------------------------------------------------
 class SIMULATOR:
-    # Nominal robot speed used when simulator is active
-    DEFAULT_SPEED_MM_S = 80.0
+    # Nominal robot speed used when simulator is active.  Derived from the
+    # planner constant so simulator and hardware share one speed definition.
+    DEFAULT_SPEED_MM_S = PLANNING.NOMINAL_SPEED_MM_S
+
+    # Upper bound on a duration-derived speed (mm/s).  Guards against a tiny
+    # duration_ms turning the simulator into a teleporter.
+    MAX_SPEED_MM_S = 500.0
 
     # Timer tick rate for simulated motion (20 Hz)
     UPDATE_INTERVAL_MS = 50

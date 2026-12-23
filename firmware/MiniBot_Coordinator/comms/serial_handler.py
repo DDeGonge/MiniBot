@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 import queue
+import time
 from typing import Optional
 
 import serial
@@ -22,7 +23,7 @@ import serial.tools.list_ports
 
 from PyQt6.QtCore import QObject, QThread, pyqtSignal, pyqtSlot
 
-from comms.protocol import parse_line, ParsedMessage
+from comms.protocol import parse_line, ParsedMessage, _parse_id
 from config import COMM
 
 # ---------------------------------------------------------------------------
@@ -47,6 +48,7 @@ class _SerialWorker(QObject):
     mag_field_received = pyqtSignal(int, float, float, float)  # id, bx, by, bz
     pong_received = pyqtSignal()
     raw_line_received = pyqtSignal(str)  # raw text for debug log
+    wire_write = pyqtSignal(float, bytes)  # monotonic timestamp, frame bytes
     connection_changed = pyqtSignal(bool)  # True=connected
     worker_error = pyqtSignal(str)  # unrecoverable error msg
 
@@ -94,31 +96,33 @@ class _SerialWorker(QObject):
 
         try:
             while self._running:
-                # --- check for backlog and flush if needed ---
-                if self._send_queue.qsize() > COMM.SEND_QUEUE_MAX_DEPTH:
-                    dropped = 0
-                    while self._send_queue.qsize() > 1:  # keep only the newest
-                        try:
-                            self._send_queue.get_nowait()
-                            dropped += 1
-                        except queue.Empty:
-                            break
-                    if dropped:
-                        self.worker_error.emit(
-                            f"Send queue overflow: dropped {dropped} frame(s)"
-                        )
-                    if self._serial.in_waiting > COMM.RX_FLUSH_THRESHOLD_BYTES:
-                        stale_bytes = self._serial.in_waiting
-                        self._serial.reset_input_buffer()
-                        self.worker_error.emit(
-                            f"RX buffer flushed ({stale_bytes} bytes stale)"
-                        )
+                # --- backpressure: warn, never destroy ---
+                # A wave of N pieces enqueues up to 2N frames in one burst
+                # (rotate + translate per piece).  The old policy deleted every
+                # frame but the newest, so any wave of >=3 pieces silently lost
+                # commands.  The queue is unbounded and drains on the next
+                # iteration, so a backlog is only ever a latency signal.
+                backlog = self._send_queue.qsize()
+                if backlog > COMM.SEND_QUEUE_MAX_DEPTH:
+                    self.worker_error.emit(
+                        f"Send queue backlog: {backlog} frames pending "
+                        f"(threshold {COMM.SEND_QUEUE_MAX_DEPTH}); "
+                        f"all frames will still be written"
+                    )
 
                 # --- drain send queue ---
                 while not self._send_queue.empty():
                     try:
                         data = self._send_queue.get_nowait()
                         self._serial.write(data)
+                        # Wire trace: the single test that splits "coordinator
+                        # never sent it" from "server ignored it".
+                        self.wire_write.emit(time.monotonic(), data)
+                        # Pace consecutive frames so the firmware can finish
+                        # one command (e.g. an in-place rotate) before the
+                        # next one arrives in the same read burst.
+                        if COMM.SEND_FRAME_SPACING_MS > 0:
+                            time.sleep(COMM.SEND_FRAME_SPACING_MS / 1000.0)
                     except queue.Empty:
                         break
                     except serial.SerialException as exc:
@@ -147,8 +151,26 @@ class _SerialWorker(QObject):
                         if line:
                             self._dispatch(line)
 
+                    # A carry buffer that keeps growing without ever seeing a
+                    # newline means the stream is desynchronised.  Warn but KEEP
+                    # it: flushing mid-ACK corrupts the board model, which is
+                    # what made stale positions feed bad rotate targets.
+                    if len(self._rx_buf) > COMM.RX_FLUSH_THRESHOLD_BYTES:
+                        self.worker_error.emit(
+                            f"RX carry buffer {len(self._rx_buf)} bytes with no "
+                            f"newline (kept, not flushed)"
+                        )
+
                 except serial.SerialException as exc:
                     self.worker_error.emit(f"Read error: {exc}")
+                    self._running = False
+                    break
+
+                except Exception as exc:
+                    # Anything unexpected must be visible: a silent thread death
+                    # flips _connected False and turns every later send() into a
+                    # no-op with no caller-visible error.
+                    self.worker_error.emit(f"Worker fault: {exc}")
                     self._running = False
                     break
 
@@ -182,7 +204,7 @@ class _SerialWorker(QObject):
             try:
                 parts = raw.split(b",")
                 if len(parts) == 7:
-                    piece_id = int(parts[1], 16)
+                    piece_id = _parse_id(parts[1])
                     x_mm = float(parts[2])
                     y_mm = float(parts[3])
                     theta_deg = math.degrees(float(parts[4]))
@@ -233,6 +255,7 @@ class SerialHandler(QObject):
     mag_field_received = pyqtSignal(int, float, float, float)
     pong_received = pyqtSignal()
     raw_line_received = pyqtSignal(str)
+    wire_write = pyqtSignal(float, bytes)  # monotonic timestamp, frame bytes
     connection_changed = pyqtSignal(bool)  # True=connected
     serial_error = pyqtSignal(str)
 
@@ -270,6 +293,7 @@ class SerialHandler(QObject):
         self._worker.mag_field_received.connect(self.mag_field_received)
         self._worker.pong_received.connect(self.pong_received)
         self._worker.raw_line_received.connect(self.raw_line_received)
+        self._worker.wire_write.connect(self.wire_write)
         self._worker.worker_error.connect(self.serial_error)
         self._worker.connection_changed.connect(self._on_connection_changed)
 
@@ -288,10 +312,22 @@ class SerialHandler(QObject):
             self._worker.stop()
         # Thread will finish and emit finished → quit chain above
 
-    def send(self, data: bytes) -> None:
-        """Enqueue bytes to be sent from the worker thread."""
-        if self._worker and self._connected:
-            self._worker.enqueue(data)
+    def send(self, data: bytes) -> bool:
+        """Enqueue bytes to be sent from the worker thread.
+
+        Returns False and surfaces the problem via ``serial_error`` instead of
+        silently dropping the frame: a dead worker thread used to turn every
+        later send() into an invisible no-op, which is indistinguishable from
+        "the command was sent and ignored".
+        """
+        if self._worker is None or not self._connected:
+            self.serial_error.emit(
+                f"Send dropped: serial link is not connected "
+                f"({len(data)} bytes discarded)"
+            )
+            return False
+        self._worker.enqueue(data)
+        return True
 
     # ------------------------------------------------------------------
     # Slots

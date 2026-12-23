@@ -119,33 +119,6 @@
 // Electromagnet Positioning System Configuration
 // ============================================================================
 
-// Electromagnet positions (x, y) in mm relative to the platform origin
-// TODO eventually these should be stored on the base station and sent
-// to each robot over ESP-NOW
-#define EMAG_POSITIONS_MM                                                      \
-  {                                                                            \
-      {23.9f,  47.5f},   /* EMAG 0 */                                          \
-      {-20.1f, 123.7f},  /* EMAG 1 */                                          \
-      {23.9f,  199.9f},  /* EMAG 2 */                                          \
-      {-20.1f, 276.1f},  /* EMAG 3 */                                          \
-      {23.9f,  352.3f},  /* EMAG 4 */                                          \
-      {111.9f, 47.5f},   /* EMAG 5 */                                          \
-      {111.9f, 199.9f},  /* EMAG 7 */                                          \
-      {111.9f, 352.3f},  /* EMAG 9 */                                          \
-      {155.9f, 123.7f},  /* EMAG 6 */                                          \
-      {155.9f, 276.1f},  /* EMAG 8 */                                          \
-      {287.9f, 47.5f},   /* EMAG 10 */                                         \
-      {243.9f, 123.7f},  /* EMAG 11 */                                         \
-      {287.9f, 199.9f},  /* EMAG 12 */                                         \
-      {243.9f, 276.1f},  /* EMAG 13 */                                         \
-      {287.9f, 352.3f},  /* EMAG 14 */                                         \
-      {375.9f, 47.5f},   /* EMAG 15 */                                         \
-      {419.9f, 123.7f},  /* EMAG 16 */                                         \
-      {375.9f, 199.9f},  /* EMAG 17 */                                         \
-      {419.9f, 276.1f},  /* EMAG 18 */                                         \
-      {375.9f, 352.3f},  /* EMAG 19 */                                         \
-  }
-
 // Electromagnet frame timing setup, most vars setup by server
 #define EMAG_TRIM_MS 1.0 // Samples this close to state changes are ignored
 

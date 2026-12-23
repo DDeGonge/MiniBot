@@ -426,7 +426,8 @@ static void esp_now_message_handler(const uint8_t *mac_addr,
       configure_frames(config_data->emag_count,\
         config_data->emag_frame_len_ms, \
         config_data->emag_fwd_on_ms, \
-        config_data->emag_rev_on_ms);
+        config_data->emag_rev_on_ms, \
+        config_data->emag_xy_mm);
       
       // Then configure some internal params
       if ((esp_settings_configured == false) || (config_data->force_update)) {

@@ -1,4 +1,5 @@
 #include "position_estimator.h"
+#include "messages_espnow.h"
 #include "mmc5633.h"
 #include "utils.h"
 #undef LOG_LOCAL_LEVEL
@@ -18,10 +19,12 @@ static RollingAverage<10> avgY;
 static RollingAverage<10> avgZ;
 static bool mag_initialized = false;
 
+// Server configured variables
 static uint16_t EMAG_FRAME_LEN_MS = 0; // Total frame length
 static uint16_t EMAG_COUNT = 0;         // Number of electromagnets in platform
 static uint16_t EMAG_FWD_ON_TIME_MS = 0; // How long forward power is applied
 static uint16_t EMAG_REV_ON_TIME_MS = 0; // How long reverse power is applied
+static float EMAG_POSITIONS_MM[EMAG_MAX_POSITION_ROWS][2] = {0};
 
 static EmagFrameData current_frame;
 static PositionEstState current_state = STATE_IDLE;
@@ -46,7 +49,6 @@ static bool recovery_needed = false;
 // Set when a frame's first sample timer has been armed but not yet fired —
 // used to defer starting the periodic timer until that first shot lands.
 static bool s_first_shot_pending = false;
-static const float emag_positions[][2] = EMAG_POSITIONS_MM;
 
 bool PositionEstimator_Init(void) {
   emag_frame_queue = xQueueCreate(1, sizeof(EmagFrameData));
@@ -83,11 +85,13 @@ bool PositionEstimator_GetLatestMagneticField(float *x, float *y, float *z) {
   return true;
 }
 
-bool configure_frames(uint16_t emag_count, uint16_t emag_frame_len_ms, uint16_t emag_fwd_on_ms, uint16_t emag_rev_on_ms) {
+bool configure_frames(uint16_t emag_count, uint16_t emag_frame_len_ms, uint16_t emag_fwd_on_ms, uint16_t emag_rev_on_ms, float emag_pos[][2]) {
   EMAG_FRAME_LEN_MS = emag_frame_len_ms;
   EMAG_COUNT = emag_count;
   EMAG_FWD_ON_TIME_MS = emag_fwd_on_ms;
   EMAG_REV_ON_TIME_MS = emag_rev_on_ms;
+  memcpy(EMAG_POSITIONS_MM, emag_pos, sizeof(EMAG_POSITIONS_MM));
+  return true;
 }
 
 static void trimAndAverageSamples(const EmagReading *reading, float *avg_x,
@@ -381,10 +385,10 @@ static bool solvePositions(CalculatedPosition *calculated_positions,
     uint8_t idx0 = calculated_positions[i].emag_index_0;
     uint8_t idx1 = calculated_positions[i].emag_index_1;
 
-    float e0x = emag_positions[idx0][0];
-    float e0y = emag_positions[idx0][1];
-    float e1x = emag_positions[idx1][0];
-    float e1y = emag_positions[idx1][1];
+    float e0x = EMAG_POSITIONS_MM[idx0][0];
+    float e0y = EMAG_POSITIONS_MM[idx0][1];
+    float e1x = EMAG_POSITIONS_MM[idx1][0];
+    float e1y = EMAG_POSITIONS_MM[idx1][1];
 
     float m0 = processed_data[idx0].magnitude_G;
     float m1 = processed_data[idx1].magnitude_G;
@@ -421,7 +425,7 @@ static bool solvePositions(CalculatedPosition *calculated_positions,
     float beta1 = atan2f(P * B - Q * A, P * A + Q * B);
 
     // Heading: β1 = α1 + θ  →  θ = β1 - α1
-    float theta = beta1 - a1;
+    float theta = beta1 - a1 + (float)M_PI;
     // Normalize θ to [-π, π]
     theta = fmodf(theta + (float)M_PI, 2.0f * (float)M_PI);
     if (theta < 0.0f)

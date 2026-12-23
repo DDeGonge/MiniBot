@@ -270,6 +270,19 @@ class DebugTab(QWidget):
         """Append a raw serial line to the response log."""
         self._log.append(f"← {line}")
 
+    @pyqtSlot(float, bytes)
+    def on_wire_write(self, timestamp_s: float, data: bytes) -> None:
+        """Append one frame that was actually written to the serial port.
+
+        This is the single test that splits "the coordinator never sent it"
+        from "the server ignored it".
+        """
+        try:
+            frame = data.decode(COMM.ENCODING).strip()
+        except UnicodeDecodeError:
+            frame = repr(data)
+        self._log.append(f'<span style="color:#6ea8fe">→ {frame}</span>')
+
     @pyqtSlot(int, str)
     def on_error_received(self, piece_id: int, reason: str) -> None:
         self._log.append(

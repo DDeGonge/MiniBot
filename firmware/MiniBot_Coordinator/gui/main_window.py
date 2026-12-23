@@ -475,6 +475,7 @@ class MainWindow(QMainWindow):
         # Serial handler → board updates + UI
         self._handler.position_received.connect(self._on_position_received)
         self._handler.raw_line_received.connect(self._debug_tab.on_raw_line_received)
+        self._handler.wire_write.connect(self._debug_tab.on_wire_write)
         self._handler.ack_received.connect(self._debug_tab.on_ack_received)
         self._handler.error_received.connect(self._debug_tab.on_error_received)
         self._handler.position_received.connect(self._track_tab.on_position_received)
@@ -508,15 +509,16 @@ class MainWindow(QMainWindow):
     def _on_board_target_set(self, piece_id: int, x_mm: float, y_mm: float) -> None:
         """Immediately dispatch a move when the user clicks a target on the board.
 
-        Uses the DirectPlanner to build a single MoveCommand and sends it
-        straight to _on_send_move_commands without touching the queue.
+        Builds a single MoveCommand with the planner selected in the Path
+        Planning tab and sends it straight to _on_send_move_commands without
+        touching the queue.  Previously this hard-coded EnhancedConflictPlanner,
+        so the planner dropdown had no effect on the most-used path.
         """
-        from planning.enhanced_conflict_planner import EnhancedConflictPlanner
-
         piece = self._board.get_piece(piece_id)
         if piece is None:
             return
-        planner = EnhancedConflictPlanner()
+
+        planner = self._path_tab.selected_planner()
         positions = {piece_id: (piece.x_mm, piece.y_mm)}
         targets = {piece_id: (x_mm, y_mm)}
         commands = planner.plan_moves(positions, targets)
@@ -787,7 +789,7 @@ class MainWindow(QMainWindow):
             if int(parts[0]) != COMM.CMD_POSITION or len(parts) != 6:
                 return None
             return MoveCommand(
-                piece_id=int(parts[1], 0),
+                piece_id=int(parts[1], 16),
                 target_x_mm=float(parts[2]),
                 target_y_mm=float(parts[3]),
                 target_theta=math.degrees(float(parts[4])),
@@ -839,12 +841,30 @@ class MainWindow(QMainWindow):
     def _dispatch_wave_serial(self, wave: List[MoveCommand]) -> None:
         max_duration_ms = 0
         for cmd in wave:
-            est_ms = self._send_serial_move(cmd)
+            # One bad command must not strand every remaining wave: a raise
+            # here previously aborted the loop before _wave_timer.start(), so
+            # _pending_waves was never drained again and the rest of the plan
+            # disappeared with no error surfaced.
+            try:
+                est_ms = self._send_serial_move(cmd)
+            except Exception as exc:
+                log.exception(
+                    "Skipping command for 0x%02X", cmd.piece_id
+                )
+                self._push_connection_error(
+                    f"Skipped 0x{cmd.piece_id:02X}: {exc}"
+                )
+                continue
             if est_ms > max_duration_ms:
                 max_duration_ms = est_ms
 
-        # Gate the next wave with a conservative timing window.
-        slack_ms = int(PLANNING.CONFLICT_SERIAL_WAVE_SLACK_MS)
+        # Gate the next wave with a conservative timing window.  The slack
+        # scales with the wave duration instead of being a fixed 300 ms, which
+        # is too small for the firmware to ramp, settle and report back once
+        # robots run at PLANNING.NOMINAL_SPEED_MM_S.
+        slack_ms = int(PLANNING.CONFLICT_SERIAL_WAVE_SLACK_MS) + int(
+            max_duration_ms * float(PLANNING.CONFLICT_SERIAL_WAVE_SLACK_FRACTION)
+        )
         wait_ms = max(1, max_duration_ms + slack_ms)
         self._wave_timer.start(wait_ms)
 
@@ -880,7 +900,11 @@ class MainWindow(QMainWindow):
             (rotate_theta - piece.orientation_deg + 180.0) % 360.0 - 180.0
         )
         rot_duration_ms = 0
-        if rot_angle_deg > 0.5:
+        # Skip the rotate frame entirely when the heading is already close enough:
+        # it targets the point the robot is standing on, so a zero-distance
+        # frame commands 0 mm/s for the whole rotate duration before the real
+        # move even starts.
+        if rot_angle_deg > PLANNING.ROTATE_TOLERANCE_DEG:
             rot_duration_ms = max(
                 1,
                 int(
@@ -908,7 +932,7 @@ class MainWindow(QMainWindow):
                 cmd.duration_ms,
             )
         )
-        return rot_duration_ms + max(1, cmd.duration_ms)
+        return rot_duration_ms + max(1, int(cmd.duration_ms))
 
     @pyqtSlot(int)
     def _on_sim_move_complete(self, piece_id: int) -> None:

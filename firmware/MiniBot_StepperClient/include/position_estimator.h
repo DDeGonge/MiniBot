@@ -3,6 +3,7 @@
 
 #include "messages_ipc.h"
 #include "robot.h"
+#include "messages_espnow.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 
@@ -104,7 +105,7 @@ void PositionEstimator_SetSyncTime(int64_t sync_time_us);
  * Setup parameters defined by server
  *
  */
-bool configure_frames(uint16_t emag_count, uint16_t emag_frame_len_ms, uint16_t emag_fwd_on_ms, uint16_t emag_rev_on_ms);
+bool configure_frames(uint16_t emag_count, uint16_t emag_frame_len_ms, uint16_t emag_fwd_on_ms, uint16_t emag_rev_on_ms, float emag_pos[][2]);
 
 
 #endif // __POSITION_ESTIMATOR_H__
