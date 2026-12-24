@@ -33,8 +33,8 @@ static bool seq_num_initialized = false;
 
 // Server managed settings
 static bool esp_settings_configured = false;
-static uint16_t esp_wake_window_ms = 0;  // Radio-on time per duty cycle
-static uint16_t esp_wake_period_ms = 0;  // Duty cycle period len
+static uint16_t esp_wake_window_ms = 0; // Radio-on time per duty cycle
+static uint16_t esp_wake_period_ms = 0; // Duty cycle period len
 
 static void esp_now_recv_cb(const uint8_t *mac_addr, const uint8_t *data,
                             int len);
@@ -423,18 +423,17 @@ static void esp_now_message_handler(const uint8_t *mac_addr,
     bool force_update = data[3];
     if ((esp_settings_configured == false) || (force_update == true)) {
       Configure *config_data = (Configure *)data;
-      configure_frames(config_data->emag_count,\
-        config_data->emag_frame_len_ms, \
-        config_data->emag_fwd_on_ms, \
-        config_data->emag_rev_on_ms, \
-        config_data->emag_xy_mm);
-      
+      configure_frames(config_data->emag_count, config_data->emag_frame_len_ms,
+                       config_data->emag_fwd_on_ms, config_data->emag_rev_on_ms,
+                       config_data->emag_xy_mm);
+
       // Then configure some internal params
       if ((esp_settings_configured == false) || (config_data->force_update)) {
         esp_wake_window_ms = config_data->cmdwindow_active_ms;
         esp_wake_period_ms = config_data->cmdwindow_period_ms;
-        set_duty_cycle(false);  // disable cycling to ensure new parameters are used
-      } 
+        set_duty_cycle(
+            false); // disable cycling to ensure new parameters are used
+      }
     }
 
     break;
@@ -517,11 +516,11 @@ void EspNowCommunicator_Task(void *pvParameters) {
 
     set_duty_cycle(sync_is_fresh);
 
-    #ifdef SPAM_POSITION
+#ifdef SPAM_POSITION
     if (station_mac_established) {
       send_ack_message(last_sender_mac);
     }
-    #endif
+#endif
     vTaskDelay(pdMS_TO_TICKS(100));
   }
 }

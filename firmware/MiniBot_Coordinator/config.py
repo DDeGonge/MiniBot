@@ -230,8 +230,7 @@ class COMM:
     MAG_OFF = 0
     MAG_ON = 1
 
-    # Single-index electromagnet hold test (>253). The ESP32 clamps the hold
-    # to EMAG_TEST_MAX_MS as well, so the UI range and the server agree.
+    # Single-index electromagnet hold test (>253)
     EMAG_TEST_MIN_MS = 1
     EMAG_TEST_MAX_MS = 5000
     EMAG_TEST_DEFAULT_MS = 200
@@ -241,30 +240,18 @@ class COMM:
     DELIMITER = ","
 
     # Piece IDs are transmitted as two uppercase hex digits (e.g. 0x1A -> "1A"),
-    # matching every UI surface (Piece.id_hex, tracker column, hex spinboxes)
-    # and the ACK fast-path parser.  Change this only together with the parse
-    # side and the ESP32 firmware.
     ID_FORMAT = "02X"
 
-    # Hard upper bound on a single commanded move duration (ms).  Enforced by
-    # build_position_command so a bad planner estimate cannot stall a wave.
+    # Hard upper bound on a single commanded move duration (ms)
     MAX_DURATION_MS = 30000
 
-    # Minimum gap between two frames written to the wire (ms).  Without it a
-    # rotate frame and its translate frame land in the same read burst, so the
-    # firmware starts the translate before the turn has finished.  Set to 0 to
-    # disable pacing.
+    # Minimum gap between two frames written to the wire (ms)
     SEND_FRAME_SPACING_MS = 20
 
     # Serial read timeout (seconds) — controls how often worker checks stop flag
     READ_TIMEOUT_S = 0.05
 
-    # Backpressure WARNING threshold only.  Exceeding it is reported loudly but
-    # queued frames are NEVER destroyed — dropping them is what made every
-    # command after the first one disappear on hardware.
     SEND_QUEUE_MAX_DEPTH = 4
-    # If the incomplete-line carry buffer grows beyond this many bytes without
-    # a newline, warn (the buffer is still kept; flushing it corrupts ACKs).
     RX_FLUSH_THRESHOLD_BYTES = 512
 
 
@@ -332,36 +319,14 @@ class PLANNING:
 
     DEFAULT_PLANNER = "Enhanced Conflict"
 
-    # Move duration defaults
-    #
-    # IMPORTANT: the wire carries a *time budget*, not a speed.  The firmware
-    # derives velocity as ``distance_mm / duration_ms``, so duration_ms is the
-    # only speed control available to the coordinator.  Every duration must be
-    # derived from the segment length at NOMINAL_SPEED_MM_S; stamping a fixed
-    # duration onto a short segment makes the robot crawl.
     DEFAULT_MOVE_DURATION_MS = 3000  # fallback when a command carries no duration
-
-    # Single source of truth for robot speed (mm/s).  Planner durations and
-    # the simulator both derive from this value.
     NOMINAL_SPEED_MM_S = 100.0
-
-    # Segments shorter than this are settle/nudge moves rather than real travel
-    # moves; only they may carry the fixed MIN_MOVE_MS floor.
     MIN_SEGMENT_MM = 20.0
-    MIN_MOVE_MS = 250  # floor for settle moves only (never applied to travel)
-
-    # Upper bound on a single commanded segment.  At NOMINAL_SPEED_MM_S this
-    # only binds for distances beyond the whole canvas, so it guards against
-    # pathological durations without ever speeding a robot up in practice.
+    MIN_MOVE_MS = 250
     MAX_MOVE_DURATION_MS = 10000
 
-    # DEPRECATED: previously stamped onto every home / graveyard / FEN command,
-    # which made a 50 mm move crawl at 10 mm/s.  Kept only as an alias of the
-    # per-segment cap below so old references keep resolving.
+    # DEPRECATED: previously stamped onto every home / graveyard / FEN command
     HOME_MOVE_DURATION_MS = MAX_MOVE_DURATION_MS
-
-    # SwarmPlanner tuning (retired — kept for reference)
-    # SWARM_GRID_MM, SWARM_MAX_ITER, SWARM_MAX_STALLS removed
 
     # EnhancedConflictPlanner / ConflictPlanner tuning
     CONFLICT_MIN_SEGMENT_MM = 20.0
@@ -435,23 +400,6 @@ class CHESS:
     # callable: validate_move(fen: str, move_uci: str) -> bool
     # Leave as None to disable rules enforcement.
     RULES_ENGINE_ADAPTER = None
-
-
-# ---------------------------------------------------------------------------
-# ELECTROMAGNETS — physical electromagnet geometry and positions
-# All positions are in playing-area mm (same origin as piece coordinates).
-# ---------------------------------------------------------------------------
-class ELECTROMAGNETS:
-    # Ring geometry (mm)
-    OD_MM = 60.0  # outer diameter of the drawn ring indicator
-    ID_MM = 20.0  # inner diameter of the drawn ring indicator
-
-    # Centre positions (x_mm, y_mm) of each electromagnet in playing-area coords
-    POSITIONS = [
-        (250.0, 156.7),
-        (150.0, 156.7),
-        (200.0, 243.3),
-    ]
 
 
 # ---------------------------------------------------------------------------

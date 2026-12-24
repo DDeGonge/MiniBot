@@ -22,12 +22,12 @@ IPAddress subnet(255, 255, 255, 0);
 void setup() {
   // Initialize serial task first, to allow for debug prints if enabled
   xTaskCreatePinnedToCore(serialTask,        // Task function
-                        "Serial Task",       // Task name
-                        8192,                // Stack size (bytes)
-                        NULL,                // Parameter
-                        3,                   // Priority
-                        &serialTaskHandle,   // Task handle
-                        0                    // Core (0 or 1)
+                          "Serial Task",     // Task name
+                          8192,              // Stack size (bytes)
+                          NULL,              // Parameter
+                          3,                 // Priority
+                          &serialTaskHandle, // Task handle
+                          0                  // Core (0 or 1)
   );
   vTaskDelay(pdMS_TO_TICKS(20));
 

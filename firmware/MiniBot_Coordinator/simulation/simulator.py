@@ -65,9 +65,7 @@ class MotionSimulator(QObject):
         self._speed = speed_mm_s
         self._active: Dict[int, MoveCommand] = {}  # piece_id → command
         # Per-command travel speed derived from duration_ms, matching the
-        # firmware law v = distance_mm / duration_ms.  Without this the sim
-        # ignores duration_ms entirely, which is what let both the crawl and
-        # the command-loss bugs hide from the simulator.
+        # firmware law v = distance_mm / duration_ms.
         self._cmd_speed: Dict[int, float] = {}  # piece_id → mm/s
         # Two-phase motion: 'rotate' then 'translate'
         self._phase: Dict[int, str] = {}  # piece_id → 'rotate' | 'translate'
@@ -117,15 +115,7 @@ class MotionSimulator(QObject):
             self._timer.start()
 
     def _derive_speed(self, cmd: MoveCommand) -> float:
-        """Derive the travel speed a command implies, in mm/s.
-
-        The wire carries a time budget rather than a speed, so the segment
-        length measured at queue time divided by duration_ms is the speed the
-        firmware will produce.  Clamped to [1, SIMULATOR.MAX_SPEED_MM_S] so a
-        degenerate duration cannot turn the simulator into a teleporter.
-        Falls back to the configured spinbox speed when the command carries no
-        usable duration.
-        """
+        """Derive the travel speed a command implies, in mm/s."""
         duration_ms = int(getattr(cmd, "duration_ms", 0) or 0)
         if duration_ms <= 0:
             return self._speed
@@ -134,9 +124,7 @@ class MotionSimulator(QObject):
         if piece is None:
             return self._speed
 
-        dist = math.hypot(
-            cmd.target_x_mm - piece.x_mm, cmd.target_y_mm - piece.y_mm
-        )
+        dist = math.hypot(cmd.target_x_mm - piece.x_mm, cmd.target_y_mm - piece.y_mm)
         if dist <= 0.0:
             return self._speed
 

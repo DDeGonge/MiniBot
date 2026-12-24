@@ -46,10 +46,8 @@ class Electromagnet {
 public:
   Electromagnet();
   Electromagnet(uint8_t en_pin, bool on_io_expander,
-                bool flip_direction = false,
-                uint8_t dir_pin = EMAG_DIR_PIN);
-  void init(uint8_t en_pin, bool on_io_expander,
-            bool flip_direction = false,
+                bool flip_direction = false, uint8_t dir_pin = EMAG_DIR_PIN);
+  void init(uint8_t en_pin, bool on_io_expander, bool flip_direction = false,
             uint8_t dir_pin = EMAG_DIR_PIN);
   void set(bool enabled, bool forward);
   void enable(bool enabled);

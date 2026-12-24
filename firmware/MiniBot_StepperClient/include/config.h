@@ -113,7 +113,8 @@
 #define WIFI_CHANNEL 6 // WiFi channel for ESP-NOW
 #define WIFI_POWER WIFI_POWER_8_5dBm
 
-#define SYNC_DUTY_CYCLE_TIMEOUT_MS 30000 // Disable wake window if sync goes stale
+#define SYNC_DUTY_CYCLE_TIMEOUT_MS                                             \
+  30000 // Disable wake window if sync goes stale
 
 // ============================================================================
 // Electromagnet Positioning System Configuration

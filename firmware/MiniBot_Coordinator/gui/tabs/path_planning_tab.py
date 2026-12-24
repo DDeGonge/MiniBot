@@ -294,6 +294,7 @@ class PathPlanningTab(QWidget):
 
         commands = planner.plan_moves(positions, targets, validator=_validator)
         self._enqueue(commands, snap_positions=dict(positions))
+
     # ------------------------------------------------------------------
     # Button handlers
     # ------------------------------------------------------------------
@@ -622,8 +623,6 @@ class PathPlanningTab(QWidget):
             from planning.direct_planner import DirectPlanner
 
             planner = DirectPlanner()
-        # Diagnostic: the dropdown was ignored on several planning paths, so
-        # confirm which planner actually produced the command list.
         self.planning_log.emit(f"[Planner] Using {type(planner).__name__}")
         return planner
 
@@ -658,9 +657,6 @@ class PathPlanningTab(QWidget):
             if cmd.planner_debug:
                 label += f"  | {cmd.planner_debug}"
             self._queue_list.addItem(QListWidgetItem(label))
-        # Diagnostic: dump the exact command list that will be dispatched, so
-        # duration_ms and sequence grouping can be compared against what the
-        # robots actually do on hardware.
         self.planning_log.emit(
             f"[Plan] {len(commands)} cmds, "
             + " ".join(

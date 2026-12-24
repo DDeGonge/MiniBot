@@ -40,7 +40,7 @@ void Electromagnet::enable(bool enabled_) {
     // update cached output bit and write full word once
     if (enabled)
       expanderOutputCache |= (1u << en_pin);
-    else  
+    else
       expanderOutputCache &= ~(1u << en_pin);
     ioExpander.write16(expanderOutputCache);
   } else {
@@ -70,7 +70,8 @@ void initElectromagnets() {
 
   // Initialize IO expander as all output and shared direction pin
   SPI.begin();
-  bool iosuccess = ioExpander.begin(); // uses the default MOSI MISO SCK pins for esp32
+  bool iosuccess =
+      ioExpander.begin(); // uses the default MOSI MISO SCK pins for esp32
   if (!iosuccess) {
     Serial.println("ERROR configuring IO expander.");
     return;
@@ -114,8 +115,7 @@ bool setElectromagnet(uint8_t emag_i, bool enabled, bool forward) {
 // frame cycle so it cannot clear the tested pins mid-hold. Blocking: the
 // caller is held for duration_ms plus the frame-tail guard.
 // ============================================================
-bool runElectromagnetTest(uint8_t emag_i, uint32_t duration_ms,
-                          bool forward) {
+bool runElectromagnetTest(uint8_t emag_i, uint32_t duration_ms, bool forward) {
   if (emag_i >= EMAG_COUNT) {
     Serial.printf("EMAGTEST: unknown index %d\n", emag_i);
     return false;

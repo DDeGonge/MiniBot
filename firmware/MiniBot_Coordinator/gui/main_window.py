@@ -452,9 +452,6 @@ class MainWindow(QMainWindow):
         self._debug_tab.send_raw.connect(self._on_debug_send_raw)
         self._debug_tab.simulator_mode_changed.connect(self._on_sim_mode_changed)
         self._debug_tab.hide_stale_pieces_changed.connect(self._on_hide_stale_changed)
-        self._debug_tab.show_electromagnets_changed.connect(
-            self._board_widget.set_show_electromagnets
-        )
         self._debug_tab.randomize_positions.connect(self._on_randomize_positions)
         self._debug_tab.set_fen_postions.connect(self._on_set_fen_positions)
         self._debug_tab.sim_collision_changed.connect(self._on_sim_collision_changed)
@@ -848,12 +845,8 @@ class MainWindow(QMainWindow):
             try:
                 est_ms = self._send_serial_move(cmd)
             except Exception as exc:
-                log.exception(
-                    "Skipping command for 0x%02X", cmd.piece_id
-                )
-                self._push_connection_error(
-                    f"Skipped 0x{cmd.piece_id:02X}: {exc}"
-                )
+                log.exception("Skipping command for 0x%02X", cmd.piece_id)
+                self._push_connection_error(f"Skipped 0x{cmd.piece_id:02X}: {exc}")
                 continue
             if est_ms > max_duration_ms:
                 max_duration_ms = est_ms

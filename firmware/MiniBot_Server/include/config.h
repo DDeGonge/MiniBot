@@ -21,12 +21,12 @@
 
 // Configuration math check
 static_assert(EMAG_COUNT * (EMAG_FWD_ON_TIME_MS + EMAG_REV_ON_TIME_MS) <=
-              EMAG_FRAME_LEN_MS,
-          "EMAG slot time * EMAG_COUNT exceeds EMAG_FRAME_LEN_MS");
+                  EMAG_FRAME_LEN_MS,
+              "EMAG slot time * EMAG_COUNT exceeds EMAG_FRAME_LEN_MS");
 
 // Single electromagnet hold test (>253 from the Coordinator)
-#define EMAG_TEST_MIN_MS 1     // Shortest allowed hold
-#define EMAG_TEST_MAX_MS 5000  // Hard cap on the hold time: 5 s
+#define EMAG_TEST_MIN_MS 1    // Shortest allowed hold
+#define EMAG_TEST_MAX_MS 5000 // Hard cap on the hold time: 5 s
 
 // PosSync burst configuration
 #define POS_SYNC_INITIAL_DELAY_MS 5  // Delay before first sync pulse
@@ -53,26 +53,26 @@ const uint8_t EMAG_DIR_PIN = 32;
 // expander, Port A is 0-7 and Port B is 8-15. flip direction makes "forward"
 // correct for how that electromagnet is mounted (the direction pin is shared).
 const float EMAG_CONFIG[EMAG_COUNT][5] = {
-    {8,  true,  true,  23.9f,  47.5f},   // 0
-    {9,  true,  true,  -20.1f, 123.7f},  // 1
-    {10, true,  true,  23.9f,  199.9f},  // 2
-    {11, true,  false, -20.1f, 276.1f},  // 3
-    {12, true,  false, 23.9f,  352.3f},  // 4
-    {13, true,  true,  111.9f, 47.5f},   // 5
-    {14, true,  true,  111.9f, 199.9f},  // 6
-    {15, true,  true,  111.9f, 352.3f},  // 7
-    {13, false, false, 155.9f, 123.7f},  // 8
-    {12, false, false, 155.9f, 276.1f},  // 9
-    {7,  true,  true,  287.9f, 47.5f},   // 10
-    {6,  true,  false, 243.9f, 123.7f},  // 11
-    {5,  true,  false,  287.9f, 199.9f}, // 12
-    {4,  true,  false,  243.9f, 276.1f}, // 13
-    {3,  true,  false,  287.9f, 352.3f}, // 14
-    {2,  true,  false,  375.9f, 47.5f},  // 15
-    {1,  true,  true,  419.9f, 123.7f},  // 16
-    {0,  true,  false,  375.9f, 199.9f}, // 17
-    {2,  false, false,  419.9f, 276.1f}, // 18
-    {15, false, true,  375.9f, 352.3f}   // 19
+    {8, true, true, 23.9f, 47.5f},      // 0
+    {9, true, true, -20.1f, 123.7f},    // 1
+    {10, true, true, 23.9f, 199.9f},    // 2
+    {11, true, false, -20.1f, 276.1f},  // 3
+    {12, true, false, 23.9f, 352.3f},   // 4
+    {13, true, true, 111.9f, 47.5f},    // 5
+    {14, true, true, 111.9f, 199.9f},   // 6
+    {15, true, true, 111.9f, 352.3f},   // 7
+    {13, false, false, 155.9f, 123.7f}, // 8
+    {12, false, false, 155.9f, 276.1f}, // 9
+    {7, true, true, 287.9f, 47.5f},     // 10
+    {6, true, false, 243.9f, 123.7f},   // 11
+    {5, true, false, 287.9f, 199.9f},   // 12
+    {4, true, false, 243.9f, 276.1f},   // 13
+    {3, true, false, 287.9f, 352.3f},   // 14
+    {2, true, false, 375.9f, 47.5f},    // 15
+    {1, true, true, 419.9f, 123.7f},    // 16
+    {0, true, false, 375.9f, 199.9f},   // 17
+    {2, false, false, 419.9f, 276.1f},  // 18
+    {15, false, true, 375.9f, 352.3f}   // 19
 };
 
 // ============= Joystick Configuration =============

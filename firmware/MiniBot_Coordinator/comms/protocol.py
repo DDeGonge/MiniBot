@@ -43,11 +43,7 @@ from config import COMM
 
 
 def _fmt_id(piece_id: int) -> str:
-    """Format a piece ID for the wire using the single agreed ID base.
-
-    Centralising this here means the builder side and the parser side can never
-    drift apart again.
-    """
+    """Format a piece ID for the wire using the single agreed ID base."""
     return f"{piece_id:{COMM.ID_FORMAT}}"
 
 
@@ -59,15 +55,12 @@ def _parse_id(token: Union[str, bytes]) -> int:
 
 
 def _fmt_duration(duration_ms: float) -> int:
-    """Coerce a move duration to a clamped integer number of milliseconds.
-
-    A float would serialise as ``1500.0`` and be rejected by the ESP32 parser,
-    and an unbounded duration would stall a wave indefinitely.
-    """
+    """Coerce a move duration to a clamped integer number of milliseconds."""
     if duration_ms is None:
         return 1
     value = int(round(float(duration_ms)))
     return max(1, min(value, int(COMM.MAX_DURATION_MS)))
+
 
 # ---------------------------------------------------------------------------
 # Parsed message dataclass
@@ -148,13 +141,6 @@ def build_position_command(
     duration_ms: int,
 ) -> bytes:
     """Build a position command (cmd_id=1).
-
-    Theta is accepted in degrees and converted to radians for the wire.
-
-    duration_ms is a time budget, not a speed: the firmware derives velocity
-    as ``distance_mm / duration_ms``.  It is coerced to an integer and clamped
-    so a float (which would serialise as ``1500.0`` and be rejected) or a
-    runaway value can never reach the wire.
 
     Format: ``>1,{id:02X},{x_mm:.2f},{y_mm:.2f},{theta_rad:.4f},{duration_ms}\\n``
     """
@@ -274,8 +260,7 @@ def parse_line(raw: Union[str, bytes]) -> ParsedMessage:
     """Parse one newline-terminated line from the ESP32.
 
     Returns a ParsedMessage with msg_type='UNKNOWN' for lines that do not
-    match the expected protocol — these are logged by the caller but do not
-    raise exceptions, ensuring robustness against stray debug prints.
+    match the expected protocol.
 
     Args:
         raw: A single line (str or bytes).  Trailing whitespace is stripped.

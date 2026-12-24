@@ -96,12 +96,6 @@ class _SerialWorker(QObject):
 
         try:
             while self._running:
-                # --- backpressure: warn, never destroy ---
-                # A wave of N pieces enqueues up to 2N frames in one burst
-                # (rotate + translate per piece).  The old policy deleted every
-                # frame but the newest, so any wave of >=3 pieces silently lost
-                # commands.  The queue is unbounded and drains on the next
-                # iteration, so a backlog is only ever a latency signal.
                 backlog = self._send_queue.qsize()
                 if backlog > COMM.SEND_QUEUE_MAX_DEPTH:
                     self.worker_error.emit(
@@ -110,17 +104,12 @@ class _SerialWorker(QObject):
                         f"all frames will still be written"
                     )
 
-                # --- drain send queue ---
+                # drain send queue
                 while not self._send_queue.empty():
                     try:
                         data = self._send_queue.get_nowait()
                         self._serial.write(data)
-                        # Wire trace: the single test that splits "coordinator
-                        # never sent it" from "server ignored it".
                         self.wire_write.emit(time.monotonic(), data)
-                        # Pace consecutive frames so the firmware can finish
-                        # one command (e.g. an in-place rotate) before the
-                        # next one arrives in the same read burst.
                         if COMM.SEND_FRAME_SPACING_MS > 0:
                             time.sleep(COMM.SEND_FRAME_SPACING_MS / 1000.0)
                     except queue.Empty:
@@ -133,14 +122,13 @@ class _SerialWorker(QObject):
                 if not self._running:
                     break
 
-                # --- bulk-read then process all complete lines ---
+                # bulk-read then process all complete lines
                 try:
-                    # Read everything currently in the OS buffer in one syscall.
                     waiting = self._serial.in_waiting
                     if waiting:
                         self._rx_buf += self._serial.read(waiting)
                     else:
-                        # Nothing ready — block up to READ_TIMEOUT_S for next byte.
+                        # Nothing ready
                         byte = self._serial.read(1)
                         if byte:
                             self._rx_buf += byte
@@ -151,10 +139,6 @@ class _SerialWorker(QObject):
                         if line:
                             self._dispatch(line)
 
-                    # A carry buffer that keeps growing without ever seeing a
-                    # newline means the stream is desynchronised.  Warn but KEEP
-                    # it: flushing mid-ACK corrupts the board model, which is
-                    # what made stale positions feed bad rotate targets.
                     if len(self._rx_buf) > COMM.RX_FLUSH_THRESHOLD_BYTES:
                         self.worker_error.emit(
                             f"RX carry buffer {len(self._rx_buf)} bytes with no "
@@ -167,9 +151,6 @@ class _SerialWorker(QObject):
                     break
 
                 except Exception as exc:
-                    # Anything unexpected must be visible: a silent thread death
-                    # flips _connected False and turns every later send() into a
-                    # no-op with no caller-visible error.
                     self.worker_error.emit(f"Worker fault: {exc}")
                     self._running = False
                     break

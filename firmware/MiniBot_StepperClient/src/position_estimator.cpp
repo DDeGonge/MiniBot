@@ -20,8 +20,8 @@ static RollingAverage<10> avgZ;
 static bool mag_initialized = false;
 
 // Server configured variables
-static uint16_t EMAG_FRAME_LEN_MS = 0; // Total frame length
-static uint16_t EMAG_COUNT = 0;         // Number of electromagnets in platform
+static uint16_t EMAG_FRAME_LEN_MS = 0;   // Total frame length
+static uint16_t EMAG_COUNT = 0;          // Number of electromagnets in platform
 static uint16_t EMAG_FWD_ON_TIME_MS = 0; // How long forward power is applied
 static uint16_t EMAG_REV_ON_TIME_MS = 0; // How long reverse power is applied
 static float EMAG_POSITIONS_MM[EMAG_MAX_POSITION_ROWS][2] = {0};
@@ -85,7 +85,9 @@ bool PositionEstimator_GetLatestMagneticField(float *x, float *y, float *z) {
   return true;
 }
 
-bool configure_frames(uint16_t emag_count, uint16_t emag_frame_len_ms, uint16_t emag_fwd_on_ms, uint16_t emag_rev_on_ms, float emag_pos[][2]) {
+bool configure_frames(uint16_t emag_count, uint16_t emag_frame_len_ms,
+                      uint16_t emag_fwd_on_ms, uint16_t emag_rev_on_ms,
+                      float emag_pos[][2]) {
   EMAG_FRAME_LEN_MS = emag_frame_len_ms;
   EMAG_COUNT = emag_count;
   EMAG_FWD_ON_TIME_MS = emag_fwd_on_ms;
@@ -476,7 +478,8 @@ static float signedMagnitude(float x, float y, float z) {
 }
 
 static void debugPrintBinMagnitudes(const EmagFrameData *frame) {
-  // Per bin: "E00" + one " %.1f" per sample (up to 10 bytes, sign included) + '\n'
+  // Per bin: "E00" + one " %.1f" per sample (up to 10 bytes, sign included) +
+  // '\n'
   static constexpr size_t kBufSize =
       EMAG_COUNT * (16 + MAX_SAMPLES_PER_EMAG * 10) + 1;
   static char buf[kBufSize];
@@ -510,12 +513,6 @@ static bool computePositionFromFrameData(const EmagFrameData *frame,
   uint8_t valid_emag_count = processEmagReadings(frame, processed_data);
   ESP_LOGD(TAG, "Valid electromagnet readings: %u / %u", valid_emag_count,
            EMAG_COUNT);
-  
-  // for (uint8_t i = 0, j = 0; i < EMAG_COUNT && j < 2; i++) {
-  //   if (processed_data[i].use_reading) {
-  //     Serial.println(i);
-  //   }
-  // }
 
   ESP_LOGD(TAG, "========== IDENTIFY VALID EMAGS ==========");
   CalculatedPosition calculated_positions[3];
@@ -609,14 +606,14 @@ void PositionEstimator_SetSyncTime(int64_t sync_time_us) {
   current_state = STATE_IDLE;
 }
 
-static void measure_action(uint32_t &reads_cnt, uint32_t &stale_cnt, bool &sr_done) {
+static void measure_action(uint32_t &reads_cnt, uint32_t &stale_cnt,
+                           bool &sr_done) {
   // Ends the current measurement frame: stops the timer, logs read stats,
   // optionally queues the completed frame, and schedules the next frame slot.
   auto endMeasuringFrame = [&](bool push_frame) {
     esp_timer_stop(s_sample_timer);
 
-    float miss_pct =
-        (reads_cnt > 0) ? (100.0f * stale_cnt / reads_cnt) : 0.0f;
+    float miss_pct = (reads_cnt > 0) ? (100.0f * stale_cnt / reads_cnt) : 0.0f;
     ESP_LOGI(TAG, "Frame %s: %lu reads, %lu stale (%.1f%% miss)",
              push_frame ? "complete" : "aborted", reads_cnt, stale_cnt,
              miss_pct);
@@ -642,9 +639,8 @@ static void measure_action(uint32_t &reads_cnt, uint32_t &stale_cnt, bool &sr_do
 
   if (s_first_shot_pending) {
     s_first_shot_pending = false;
-    int64_t period = mag.getNominalPeriodUs() > 0
-                          ? mag.getNominalPeriodUs()
-                          : EMAG_MIN_SAMPLE_PERIOD_US;
+    int64_t period = mag.getNominalPeriodUs() > 0 ? mag.getNominalPeriodUs()
+                                                  : EMAG_MIN_SAMPLE_PERIOD_US;
     esp_timer_start_periodic(s_sample_timer, period);
   }
 
@@ -663,8 +659,8 @@ static void measure_action(uint32_t &reads_cnt, uint32_t &stale_cnt, bool &sr_do
       // debug print error counts
       uint32_t read_err, read_dupe;
       mag.getErrorCounters(read_err, read_dupe);
-      ESP_LOGI(TAG, "Read error count: %u, Read duplicate count: %u",
-                read_err, read_dupe);
+      ESP_LOGI(TAG, "Read error count: %u, Read duplicate count: %u", read_err,
+               read_dupe);
       mag.resetErrorCounters();
       return;
     }
@@ -690,10 +686,9 @@ static void measure_action(uint32_t &reads_cnt, uint32_t &stale_cnt, bool &sr_do
   avgY.add(my);
   avgZ.add(mz);
 
-  ESP_LOGD(
-      TAG,
-      "Raw mag: X=%.3f Y=%.3f Z=%.3f  |  Avg mag: X=%.3f Y=%.3f Z=%.3f", mx,
-      my, mz, avgX.avg(), avgY.avg(), avgZ.avg());
+  ESP_LOGD(TAG,
+           "Raw mag: X=%.3f Y=%.3f Z=%.3f  |  Avg mag: X=%.3f Y=%.3f Z=%.3f",
+           mx, my, mz, avgX.avg(), avgY.avg(), avgZ.avg());
 
   int64_t frame_elapsed_us = current_micros - frame_start_time_us;
   uint8_t emag_index = (uint8_t)(frame_elapsed_us / slot_us);
@@ -707,15 +702,14 @@ static void measure_action(uint32_t &reads_cnt, uint32_t &stale_cnt, bool &sr_do
   int64_t offset_us = frame_elapsed_us % slot_us;
 
   // Forward active window (trim leading and trailing edges)
-  bool in_fwd =
-      (offset_us >= EMAG_TRIM_MS * 1000) &&
-      (offset_us < EMAG_FWD_ON_TIME_MS * 1000 - EMAG_TRIM_MS * 1000);
+  bool in_fwd = (offset_us >= EMAG_TRIM_MS * 1000) &&
+                (offset_us < EMAG_FWD_ON_TIME_MS * 1000 - EMAG_TRIM_MS * 1000);
 
   // Reverse active window
   bool in_rev =
       (offset_us >= (EMAG_FWD_ON_TIME_MS + EMAG_TRIM_MS) * 1000) &&
       (offset_us <
-        (EMAG_FWD_ON_TIME_MS + EMAG_REV_ON_TIME_MS - EMAG_TRIM_MS) * 1000);
+       (EMAG_FWD_ON_TIME_MS + EMAG_REV_ON_TIME_MS - EMAG_TRIM_MS) * 1000);
 
   if (in_fwd || in_rev) {
     EmagReading *r = &current_frame.readings[emag_index];
@@ -814,8 +808,6 @@ void PositionEstimator_SensorTask(void *pvParameters) {
   uint32_t reads_attempted = 0;
   uint32_t reads_stale = 0;
 
-  
-
   while (1) {
     // ---- Block until timer notification (MEASURING) or timeout (IDLE) ----
     if (current_state == STATE_MEASURING) {
@@ -824,9 +816,8 @@ void PositionEstimator_SensorTask(void *pvParameters) {
     } else {
       // Timer is stopped in IDLE/SYNC_LOST — use timeout to service idle work
       int64_t now_us = esp_timer_get_time();
-      const bool near_arm_point =
-          synced &&
-          (next_frame_time_us - now_us) <= (EMAG_SAMPLE_TIME_US + 2000LL);
+      const bool near_arm_point = synced && (next_frame_time_us - now_us) <=
+                                                (EMAG_SAMPLE_TIME_US + 2000LL);
 
       if (near_arm_point) {
         ulTaskNotifyTake(pdTRUE, 0); // swallow any stale notification, no block

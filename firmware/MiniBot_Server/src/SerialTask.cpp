@@ -219,8 +219,8 @@ static void processLine(char *line) {
       Serial.printf(">ERR,EMAGTEST: duration below %d ms\n", EMAG_TEST_MIN_MS);
       return;
     }
-    uint32_t held = (ms > EMAG_TEST_MAX_MS) ? (uint32_t)EMAG_TEST_MAX_MS
-                                            : (uint32_t)ms;
+    uint32_t held =
+        (ms > EMAG_TEST_MAX_MS) ? (uint32_t)EMAG_TEST_MAX_MS : (uint32_t)ms;
     if (!runElectromagnetTest((uint8_t)idx, held, forward)) {
       return;
     }
