@@ -4,7 +4,7 @@ A swarm robotics platform built around autonomous chess. The system runs 34 smal
 differential-drive robots across an 8x8 board, each independently localized and
 coordinated by a central Python application running on a Raspberry Pi.
 
-The design is general-purpose — chess is the primary use case, but the platform
+The design is general-purpose. Chess is the primary use case, but the platform
 works for any scenario requiring coordinated movement of many small autonomous
 robots in a bounded space.
 
