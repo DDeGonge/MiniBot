@@ -34,7 +34,10 @@ class MoveCommand:
         target_x_mm:   Destination X in playing-area mm.
         target_y_mm:   Destination Y in playing-area mm.
         target_theta:  Target orientation in degrees. None = don't change.
-        duration_ms:   Time budget for the move in milliseconds.
+        duration_ms:   Time budget for the move in milliseconds. The wire
+                       carries no speed field, so the firmware derives
+                       velocity as distance / duration_ms — this value IS the
+                       speed command.
         sequence_num:  Planner-assigned ordering. Lower numbers move first.
         uci_move:      Optional algebraic notation for chess engine logging.
         planner_debug: Optional planner debug note for queue/log visibility.
@@ -115,20 +118,64 @@ class BasePlanner(ABC):
     # ------------------------------------------------------------------
 
     @staticmethod
-    def duration_for_distance(distance_mm: float, speed_mm_per_s: float = 200.0) -> int:
+    def duration_for_distance(
+        distance_mm: float,
+        speed_mm_per_s: float = PLANNING.NOMINAL_SPEED_MM_S,
+    ) -> int:
         """Estimate a move duration in ms based on distance and nominal speed.
+
+        The wire carries a time budget, not a speed: the firmware derives
+        velocity as ``distance_mm / duration_ms``.  A fixed absolute floor
+        (the old ``max(ms, 500)``) therefore acts as a hard speed limit for
+        short segments — a 5 mm segment at 500 ms crawls at 10 mm/s.  The
+        floor is now applied only to sub-``MIN_SEGMENT_MM`` settle moves, and
+        the result is clamped so a runaway duration can never stall a wave.
 
         Args:
             distance_mm:    Straight-line travel distance.
-            speed_mm_per_s: Nominal robot speed (default 200 mm/s).
+            speed_mm_per_s: Nominal robot speed (default PLANNING.NOMINAL_SPEED_MM_S).
 
         Returns:
-            Duration in milliseconds, clamped to a sensible minimum.
+            Duration in milliseconds, clamped to [1, MAX_MOVE_DURATION_MS].
         """
         if speed_mm_per_s <= 0:
             raise ValueError("speed_mm_per_s must be positive")
-        ms = int((distance_mm / speed_mm_per_s) * 1000)
-        return max(ms, 500)  # 500 ms minimum to allow settling
+
+        ms = int(round((distance_mm / speed_mm_per_s) * 1000))
+
+        if distance_mm < PLANNING.MIN_SEGMENT_MM:
+            # Settle/nudge move: allow a small fixed budget so the robot has
+            # time to accelerate and stop.  Never applied to real travel.
+            ms = max(ms, int(PLANNING.MIN_MOVE_MS))
+
+        return max(1, min(ms, int(PLANNING.MAX_MOVE_DURATION_MS)))
+
+    @staticmethod
+    def apply_segment_durations(
+        commands: List[MoveCommand],
+        start_positions: Dict[int, Tuple[float, float]],
+    ) -> None:
+        """Re-derive every command's duration from its own segment length.
+
+        Callers that receive a fixed time budget from a UI default (home /
+        graveyard / FEN plans used to be stamped with HOME_MOVE_DURATION_MS)
+        must run this so each segment carries a duration proportional to its
+        length.  Commands are walked in dispatch order, so a piece with several
+        waves is measured from the end of its previous wave.
+
+        Args:
+            commands:          Ordered planner output for one dispatch.
+            start_positions:   piece_id → (x_mm, y_mm) at plan time.
+        """
+        cursor: Dict[int, Tuple[float, float]] = dict(start_positions or {})
+        for cmd in commands:
+            start = cursor.get(cmd.piece_id)
+            if start is None:
+                # Unknown origin: assume the piece is already where it is going.
+                start = (cmd.target_x_mm, cmd.target_y_mm)
+            dist = math.hypot(cmd.target_x_mm - start[0], cmd.target_y_mm - start[1])
+            cmd.duration_ms = BasePlanner.duration_for_distance(dist)
+            cursor[cmd.piece_id] = (cmd.target_x_mm, cmd.target_y_mm)
 
 
 # ---------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 #include "JoystickTask.h"
 
-#if ENABLE_JOYSTICK_MODE
+#ifdef ENABLE_JOYSTICK_MODE
 
 #include "QueueStructs.h"
 #include "config.h"

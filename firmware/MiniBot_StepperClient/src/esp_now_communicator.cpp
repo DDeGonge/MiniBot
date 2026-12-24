@@ -31,6 +31,11 @@ static bool duty_cycle_active = false;
 static uint16_t last_accepted_seq_num = 0;
 static bool seq_num_initialized = false;
 
+// Server managed settings
+static bool esp_settings_configured = false;
+static uint16_t esp_wake_window_ms = 0; // Radio-on time per duty cycle
+static uint16_t esp_wake_period_ms = 0; // Duty cycle period len
+
 static void esp_now_recv_cb(const uint8_t *mac_addr, const uint8_t *data,
                             int len);
 static void esp_now_message_handler(const uint8_t *mac_addr,
@@ -88,11 +93,11 @@ static void set_duty_cycle(bool enable) {
     return;
   if (enable) {
     esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
-    esp_now_set_wake_window(ESPNOW_WAKE_WINDOW_MS *
+    esp_now_set_wake_window(esp_wake_window_ms *
                             1000); // API takes microseconds
-    esp_wifi_set_connectionless_wake_interval(ESPNOW_WAKE_INTERVAL_MS);
+    esp_wifi_set_connectionless_wake_interval(esp_wake_period_ms);
     ESP_LOGI(TAG, "Duty cycle enabled (%d ms window / %d ms interval)",
-             ESPNOW_WAKE_WINDOW_MS, ESPNOW_WAKE_INTERVAL_MS);
+             esp_wake_window_ms, esp_wake_period_ms);
   } else {
     esp_wifi_set_ps(WIFI_PS_NONE);
     ESP_LOGI(TAG, "Duty cycle disabled — radio always on");
@@ -405,6 +410,35 @@ static void esp_now_message_handler(const uint8_t *mac_addr,
     break;
   }
 
+  case MSG_TYPE_CONFIGURE: {
+    if (len < sizeof(Configure)) {
+      ESP_LOGE(TAG, "Configure message too short");
+      send_nack_message(mac_addr, ERR_INVALID_MSG_SIZE);
+      return;
+    }
+    ESP_LOGD(TAG, "Received Configure request");
+    // NO ACK NEEDED
+
+    // Check if update needed
+    bool force_update = data[3];
+    if ((esp_settings_configured == false) || (force_update == true)) {
+      Configure *config_data = (Configure *)data;
+      configure_frames(config_data->emag_count, config_data->emag_frame_len_ms,
+                       config_data->emag_fwd_on_ms, config_data->emag_rev_on_ms,
+                       config_data->emag_xy_mm);
+
+      // Then configure some internal params
+      if ((esp_settings_configured == false) || (config_data->force_update)) {
+        esp_wake_window_ms = config_data->cmdwindow_active_ms;
+        esp_wake_period_ms = config_data->cmdwindow_period_ms;
+        set_duty_cycle(
+            false); // disable cycling to ensure new parameters are used
+      }
+    }
+
+    break;
+  }
+
   default:
     send_nack_message(mac_addr, ERR_UNKNOWN_MSG);
     break;
@@ -482,12 +516,11 @@ void EspNowCommunicator_Task(void *pvParameters) {
 
     set_duty_cycle(sync_is_fresh);
 
-#if SPAM_POSITION
+#ifdef SPAM_POSITION
     if (station_mac_established) {
       send_ack_message(last_sender_mac);
     }
 #endif
-
     vTaskDelay(pdMS_TO_TICKS(100));
   }
 }

@@ -6,7 +6,10 @@ Software-in-the-loop motion simulator.
 When simulator mode is active in the GUI, MoveCommands are passed here
 instead of being sent over serial.  A QTimer drives a motion tick at
 SIMULATOR.UPDATE_INTERVAL_MS.  Each tick advances every active piece
-toward its target at a configurable speed, then:
+toward its target at the speed implied by the command's duration_ms
+(distance / duration_ms, the same law the firmware uses), falling back
+to the configured spinbox speed when a command carries no usable
+duration, then:
 
   1. Boundary enforcement: piece centre is clamped to the table limits
      (playing area + all four border margins), such that the piece body
@@ -61,6 +64,9 @@ class MotionSimulator(QObject):
         self._board = board_state
         self._speed = speed_mm_s
         self._active: Dict[int, MoveCommand] = {}  # piece_id → command
+        # Per-command travel speed derived from duration_ms, matching the
+        # firmware law v = distance_mm / duration_ms.
+        self._cmd_speed: Dict[int, float] = {}  # piece_id → mm/s
         # Two-phase motion: 'rotate' then 'translate'
         self._phase: Dict[int, str] = {}  # piece_id → 'rotate' | 'translate'
         self._rotate_to: Dict[int, float] = {}  # piece_id → chosen heading (deg)
@@ -96,20 +102,41 @@ class MotionSimulator(QObject):
         """Accept a list of MoveCommands to simulate.
 
         Commands are keyed by piece_id; a new command for an already-moving
-        piece replaces the previous target immediately.
+        piece replaces the previous target immediately.  Each command's travel
+        speed is derived from its own duration_ms so the simulator honours the
+        same time budget the firmware does.
         """
         for cmd in commands:
             self._active[cmd.piece_id] = cmd
             self._phase[cmd.piece_id] = "rotate"
             self._rotate_to.pop(cmd.piece_id, None)  # recompute on first tick
+            self._cmd_speed[cmd.piece_id] = self._derive_speed(cmd)
         if self._active and not self._timer.isActive():
             self._timer.start()
+
+    def _derive_speed(self, cmd: MoveCommand) -> float:
+        """Derive the travel speed a command implies, in mm/s."""
+        duration_ms = int(getattr(cmd, "duration_ms", 0) or 0)
+        if duration_ms <= 0:
+            return self._speed
+
+        piece = self._board.get_piece(cmd.piece_id)
+        if piece is None:
+            return self._speed
+
+        dist = math.hypot(cmd.target_x_mm - piece.x_mm, cmd.target_y_mm - piece.y_mm)
+        if dist <= 0.0:
+            return self._speed
+
+        speed = dist / (duration_ms / 1000.0)
+        return max(1.0, min(speed, float(SIMULATOR.MAX_SPEED_MM_S)))
 
     def stop_all(self) -> None:
         """Cancel all active moves and stop the timer."""
         self._active.clear()
         self._phase.clear()
         self._rotate_to.clear()
+        self._cmd_speed.clear()
         self._timer.stop()
 
     @property
@@ -131,7 +158,6 @@ class MotionSimulator(QObject):
     @pyqtSlot()
     def _tick(self) -> None:
         dt = SIMULATOR.UPDATE_INTERVAL_MS / 1000.0
-        step = self._speed * dt
         rot_step = SIMULATOR.ROTATION_SPEED_DEG_S * dt
 
         # Snapshot of all NON-moving piece positions for collision checks.
@@ -147,6 +173,10 @@ class MotionSimulator(QObject):
             if piece is None or piece.is_captured:
                 arrived_ids.append(pid)
                 continue
+
+            # Per-command speed derived from duration_ms; falls back to the
+            # spinbox speed when the command carries no usable duration.
+            step = self._cmd_speed.get(pid, self._speed) * dt
 
             cur_x, cur_y = piece.x_mm, piece.y_mm
             dx = cmd.target_x_mm - cur_x
@@ -246,6 +276,7 @@ class MotionSimulator(QObject):
             self._active.pop(pid, None)
             self._phase.pop(pid, None)
             self._rotate_to.pop(pid, None)
+            self._cmd_speed.pop(pid, None)
             self.move_complete.emit(pid)
             self.log_message.emit(f"SIM: 0x{pid:02X} arrived at target")
 

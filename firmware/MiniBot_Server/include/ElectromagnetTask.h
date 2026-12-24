@@ -23,6 +23,13 @@ void electromagnetTask(void *parameter);
 // Control single electromagnet
 bool setElectromagnet(uint8_t emag_i, bool enabled, bool forward = true);
 
+// Hold one electromagnet for a fixed duration, then release it.
+// Blocks the calling task for duration_ms and suspends the repeating frame
+// cycle so it cannot overwrite the tested pins. Returns false when the index
+// does not exist or the duration is out of range.
+bool runElectromagnetTest(uint8_t emag_i, uint32_t duration_ms,
+                          bool forward = true);
+
 // Control all electromagnets
 void setAllElectromagnets(bool enabled, bool forward = true);
 
@@ -39,10 +46,8 @@ class Electromagnet {
 public:
   Electromagnet();
   Electromagnet(uint8_t en_pin, bool on_io_expander,
-                bool flip_direction = false,
-                uint8_t dir_pin = EMAG_DIR_PIN);
-  void init(uint8_t en_pin, bool on_io_expander,
-            bool flip_direction = false,
+                bool flip_direction = false, uint8_t dir_pin = EMAG_DIR_PIN);
+  void init(uint8_t en_pin, bool on_io_expander, bool flip_direction = false,
             uint8_t dir_pin = EMAG_DIR_PIN);
   void set(bool enabled, bool forward);
   void enable(bool enabled);

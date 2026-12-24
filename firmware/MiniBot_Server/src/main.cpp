@@ -2,10 +2,8 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <esp_wifi.h>
-#if ENABLE_JOYSTICK_MODE
+#ifdef ENABLE_JOYSTICK_MODE
 #include "JoystickTask.h"
-#else
-#include "GUITask.h"
 #endif
 #include "ESPNowTask.h"
 #include "ElectromagnetTask.h"
@@ -23,19 +21,25 @@ IPAddress subnet(255, 255, 255, 0);
 
 void setup() {
   // Initialize serial task first, to allow for debug prints if enabled
-  initSerial();
+  xTaskCreatePinnedToCore(serialTask,        // Task function
+                          "Serial Task",     // Task name
+                          8192,              // Stack size (bytes)
+                          NULL,              // Parameter
+                          3,                 // Priority
+                          &serialTaskHandle, // Task handle
+                          0                  // Core (0 or 1)
+  );
+  vTaskDelay(pdMS_TO_TICKS(20));
 
   DEBUG_PRINTLN("\n\nMiniBot Server Starting...");
   initQueues();
 
-#if ENABLE_WEB_GUI
-  WiFi.mode(WIFI_AP_STA);
-  WiFi.softAPConfig(local_IP, gateway, subnet);
-  WiFi.softAP(ssid, password, wifiChannel);
-#else
+  // WiFi.mode(WIFI_AP_STA);
+  // WiFi.softAPConfig(local_IP, gateway, subnet);
+  // WiFi.softAP(ssid, password, wifiChannel);
+
   WiFi.mode(WIFI_STA);
   esp_wifi_set_channel(wifiChannel, WIFI_SECOND_CHAN_NONE);
-#endif
 
   Serial.print("AP IP address: ");
   DEBUG_PRINTLN(WiFi.softAPIP());
@@ -43,13 +47,9 @@ void setup() {
   // Initialize ESP-NOW
   initESPNow();
 
-#if ENABLE_JOYSTICK_MODE
+#ifdef ENABLE_JOYSTICK_MODE
   initJoystick();
   DEBUG_PRINTLN("Running in JOYSTICK MODE");
-#endif
-#if ENABLE_WEB_GUI
-  initGUI();
-  DEBUG_PRINTLN("Running in GUI MODE");
 #endif
 
   // Initialize Electromagnets
@@ -59,7 +59,7 @@ void setup() {
   initLEDStatus();
 
 // Create FreeRTOS Tasks
-#if ENABLE_JOYSTICK_MODE
+#ifdef ENABLE_JOYSTICK_MODE
   xTaskCreatePinnedToCore(joystickTask,        // Task function
                           "Joystick Task",     // Task name
                           4096,                // Stack size (bytes)
@@ -67,16 +67,6 @@ void setup() {
                           2,                   // Priority
                           &joystickTaskHandle, // Task handle
                           1                    // Core (0 or 1)
-  );
-#endif
-#if ENABLE_WEB_GUI
-  xTaskCreatePinnedToCore(guiTask,        // Task function
-                          "GUI Task",     // Task name
-                          8192,           // Stack size (bytes)
-                          NULL,           // Parameter
-                          2,              // Priority
-                          &guiTaskHandle, // Task handle
-                          0               // Core (0 or 1)
   );
 #endif
 
@@ -93,7 +83,7 @@ void setup() {
                           "Emag Task",       // Task name
                           2048,              // Stack size (bytes)
                           NULL,              // Parameter
-                          4,                 // Priority (lower than comm/gui)
+                          4,                 // Priority
                           &emagTaskHandle,   // Task handle
                           1                  // Core (0 or 1)
   );
@@ -105,15 +95,6 @@ void setup() {
                           1,                    // Priority
                           &ledStatusTaskHandle, // Task handle
                           0                     // Core (0 or 1)
-  );
-
-  xTaskCreatePinnedToCore(serialTask,        // Task function
-                          "Serial Task",     // Task name
-                          4096,              // Stack size (bytes)
-                          NULL,              // Parameter
-                          3,                 // Priority
-                          &serialTaskHandle, // Task handle
-                          0                  // Core (0 or 1)
   );
 
   Serial.println("Setup complete!");

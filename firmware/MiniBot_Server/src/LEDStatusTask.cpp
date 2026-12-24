@@ -1,7 +1,7 @@
 #include "LEDStatusTask.h"
 #include "config.h"
 
-#if ENABLE_JOYSTICK_MODE
+#ifdef ENABLE_JOYSTICK_MODE
 #define IDLE_LED_COLOR LED_COLOR_RED
 #else
 #define IDLE_LED_COLOR LED_COLOR_WHITE

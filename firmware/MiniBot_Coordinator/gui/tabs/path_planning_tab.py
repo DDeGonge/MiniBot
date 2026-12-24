@@ -58,18 +58,27 @@ def _assignment_trial_worker(
     """Run one planner trial in a subprocess.
 
     Args:
-        args: (trial_idx, positions, trial_targets)
+        args: (trial_idx, positions, trial_targets, planner_name)
 
     Returns:
         (trial_idx, score, n_commands, elapsed_ms, error_str or None)
         Commands themselves are NOT returned to avoid large pickle payloads;
         the main process re-runs the winner once to obtain the final command list.
     """
-    trial_idx, positions, trial_targets = args
+    trial_idx, positions, trial_targets, planner_name = args
     import time as _time
-    from planning.enhanced_conflict_planner import EnhancedConflictPlanner
+    from planning.base_planner import load_planner
 
-    planner = EnhancedConflictPlanner()
+    # Score trials with the planner the user actually selected instead of
+    # always using EnhancedConflictPlanner, otherwise the exhaustive search
+    # optimises for an algorithm that is not the one being dispatched.
+    try:
+        planner = load_planner(planner_name)
+    except (KeyError, ImportError, AttributeError):
+        from planning.direct_planner import DirectPlanner
+
+        planner = DirectPlanner()
+
     t0 = _time.perf_counter()
     try:
         commands = planner.plan_moves(
@@ -274,9 +283,7 @@ class PathPlanningTab(QWidget):
         self._target_x.setValue(x_mm)
         self._target_y.setValue(y_mm)
 
-        from planning.enhanced_conflict_planner import EnhancedConflictPlanner
-
-        planner = EnhancedConflictPlanner()
+        planner = self._get_planner()
         positions = {p.piece_id: (p.x_mm, p.y_mm) for p in self._board.active_pieces()}
         # All bystanders return to their current position; target piece gets its new goal.
         targets = dict(positions)
@@ -304,9 +311,7 @@ class PathPlanningTab(QWidget):
         if piece is None:
             return
 
-        from planning.enhanced_conflict_planner import EnhancedConflictPlanner
-
-        planner = EnhancedConflictPlanner()
+        planner = self._get_planner()
         positions = {p.piece_id: (p.x_mm, p.y_mm) for p in self._board.active_pieces()}
         # All bystanders return to their current position; target piece gets its new goal.
         targets = dict(positions)
@@ -321,7 +326,7 @@ class PathPlanningTab(QWidget):
         self._enqueue(commands, snap_positions=dict(positions))
 
     def _on_return_home(self) -> None:
-        from config import PIECES as P, PLANNING as PL
+        from config import PIECES as P
 
         planner = self._get_planner()
         positions = {}
@@ -338,13 +343,15 @@ class PathPlanningTab(QWidget):
         else:
             commands = planner.plan_moves(positions, targets)
 
-        for cmd in commands:
-            cmd.duration_ms = PL.HOME_MOVE_DURATION_MS
+        # Duration is a per-segment time budget, not a fixed stamp: the firmware
+        # derives velocity as distance / duration_ms, so HOME_MOVE_DURATION_MS
+        # used to make every short home move crawl at ~10 mm/s.
+        BasePlanner.apply_segment_durations(commands, positions)
         self._viz_positions = {}  # fresh snapshot for new plan
         self._enqueue(commands, snap_positions=dict(positions))
 
     def _on_return_graveyard(self) -> None:
-        from config import PIECES as P, PLANNING as PL
+        from config import PIECES as P
 
         planner = self._get_planner()
         positions = {}
@@ -361,13 +368,12 @@ class PathPlanningTab(QWidget):
         else:
             commands = planner.plan_moves(positions, targets)
 
-        for cmd in commands:
-            cmd.duration_ms = PL.HOME_MOVE_DURATION_MS
+        BasePlanner.apply_segment_durations(commands, positions)
         self._viz_positions = {}  # fresh snapshot for new plan
         self._enqueue(commands, snap_positions=dict(positions))
 
     def _on_fen_positions(self) -> None:
-        from config import PIECES as P, PLANNING as PL
+        from config import PIECES as P
 
         planner = self._get_planner()
         positions = {}
@@ -430,8 +436,7 @@ class PathPlanningTab(QWidget):
         else:
             commands = planner.plan_moves(positions, targets)
 
-        for cmd in commands:
-            cmd.duration_ms = PL.HOME_MOVE_DURATION_MS
+        BasePlanner.apply_segment_durations(commands, positions)
         self._viz_positions = {}  # fresh snapshot for new plan
         self._enqueue(commands, snap_positions=dict(positions))
 
@@ -555,7 +560,9 @@ class PathPlanningTab(QWidget):
                     for pid, slot in zip(pids, perm)
                 )
                 desc_parts.append(f"[{key[0]}_{key[1]}: {mapping}]")
-            trial_args.append((trial_idx, positions, trial_targets))
+            trial_args.append(
+                (trial_idx, positions, trial_targets, getattr(planner, "name", ""))
+            )
             trial_desc[trial_idx] = "  ".join(desc_parts)
 
         # ---- Parallel exhaustive search ----------------------------------
@@ -611,11 +618,21 @@ class PathPlanningTab(QWidget):
     def _get_planner(self) -> BasePlanner:
         name = self._algo_combo.currentText()
         try:
-            return load_planner(name)
+            planner = load_planner(name)
         except (KeyError, ImportError, AttributeError):
             from planning.direct_planner import DirectPlanner
 
-            return DirectPlanner()
+            planner = DirectPlanner()
+        self.planning_log.emit(f"[Planner] Using {type(planner).__name__}")
+        return planner
+
+    def selected_planner(self) -> BasePlanner:
+        """Public accessor for the planner chosen in the dropdown.
+
+        Used by MainWindow so the board-click path honours the selection
+        instead of hard-coding a planner.
+        """
+        return self._get_planner()
 
     def _enqueue(
         self,
@@ -640,6 +657,14 @@ class PathPlanningTab(QWidget):
             if cmd.planner_debug:
                 label += f"  | {cmd.planner_debug}"
             self._queue_list.addItem(QListWidgetItem(label))
+        self.planning_log.emit(
+            f"[Plan] {len(commands)} cmds, "
+            + " ".join(
+                f"0x{c.piece_id:02X}→({c.target_x_mm:.0f},{c.target_y_mm:.0f})"
+                f"[{c.duration_ms}ms,seq{c.sequence_num}]"
+                for c in commands
+            )
+        )
         if self._viz_enabled and commands:
             self.plan_visualized.emit(list(self._move_queue), dict(self._viz_positions))
 

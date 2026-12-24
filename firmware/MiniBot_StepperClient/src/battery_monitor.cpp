@@ -81,9 +81,12 @@ void BatteryMonitor_Task(void *pvParameters) {
       low_battery_alerted = false;
     }
 
-    // Determine whether other tasks should be suspended
-    bool is_charging =
-        (!ENABLE_BOT_WHILE_CHARGING && robot->getBatteryCharging());
+// Determine whether other tasks should be suspended
+#ifdef ENABLE_BOT_WHILE_CHARGING
+    bool is_charging = false;
+#else
+    bool is_charging = robot->getBatteryCharging();
+#endif
     bool should_suspend = robot->getBatteryCritical() || is_charging;
 
     if (should_suspend && !tasks_suspended) {

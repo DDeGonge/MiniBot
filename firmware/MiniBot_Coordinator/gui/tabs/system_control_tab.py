@@ -65,7 +65,7 @@ class SystemControlTab(QWidget):
         pl = QVBoxLayout(poll_group)
 
         self._poll_enable_check = QCheckBox("Enable polling")
-        self._poll_enable_check.setChecked(True)
+        self._poll_enable_check.setChecked(False)
         self._poll_enable_check.toggled.connect(self.poll_enabled_changed)
         pl.addWidget(self._poll_enable_check)
 
@@ -94,17 +94,6 @@ class SystemControlTab(QWidget):
 
         root.addWidget(poll_group)
 
-        # --- Electromagnets ---
-        mag_group = QGroupBox("Electromagnets")
-        ml = QVBoxLayout(mag_group)
-
-        self._mag_check = QCheckBox("Enable Electromagnet")
-        self._mag_check.setChecked(False)
-        self._mag_check.toggled.connect(self._on_mag_check)
-        ml.addWidget(self._mag_check)
-
-        root.addWidget(mag_group)
-
         # --- Electromagnet Sync ---
         sync_group = QGroupBox("Electromagnet Sync")
         sl = QVBoxLayout(sync_group)
@@ -122,7 +111,7 @@ class SystemControlTab(QWidget):
         self._auto_sync_spin = QSpinBox()
         self._auto_sync_spin.setRange(1, 3600)
         self._auto_sync_spin.setSingleStep(1)
-        self._auto_sync_spin.setValue(5)
+        self._auto_sync_spin.setValue(20)
         self._auto_sync_spin.setSuffix(" s")
         self._auto_sync_spin.valueChanged.connect(self._on_auto_sync_interval_changed)
         auto_row.addWidget(self._auto_sync_spin)

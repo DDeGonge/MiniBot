@@ -13,10 +13,10 @@ class BOARD:
     NUM_SQUARES = 8  # 8×8 board
     PLAYING_AREA_MM = SQUARE_SIZE_MM * NUM_SQUARES  # 400 mm
 
-    BORDER_TOP_MM = 10
-    BORDER_BOTTOM_MM = 10
-    BORDER_LEFT_MM = 100
-    BORDER_RIGHT_MM = 100
+    BORDER_TOP_MM = 15
+    BORDER_BOTTOM_MM = 15
+    BORDER_LEFT_MM = 60
+    BORDER_RIGHT_MM = 60
 
     # Total canvas in mm (logical coordinate space)
     CANVAS_WIDTH_MM = PLAYING_AREA_MM + BORDER_LEFT_MM + BORDER_RIGHT_MM  # 650
@@ -214,6 +214,7 @@ class COMM:
     CMD_POSITION_REQUEST = 2  # >2,{id}
     CMD_MAG_FIELD_REQUEST = 5  # >5,{id}
     CMD_SYNC = 7  # >7
+    CMD_EMAG_TEST = 253  # >253,{index},{duration_ms},{0|1}
     CMD_ELECTROMAGNET = 254  # >254,{0|1}
     CMD_PING = 255  # >255
 
@@ -221,6 +222,7 @@ class COMM:
     RESP_ACK = 3  # >3,{id},{x_mm},{y_mm},{theta_rad},{timestamp_ms},{battery_v}
     RESP_NACK = 4  # >4,{id},{err_type},{timestamp_ms}
     RESP_MAG_FIELD = 6  # >6,{id},{bx},{by},{bz},{timestamp_ms}
+    RESP_EMAG_TEST_ACK = 253  # >253,{index},{duration_ms}
     RESP_PONG = 255  # >255
     RESP_PARSE_ERROR = "ERR"  # >ERR,{message}
 
@@ -228,15 +230,28 @@ class COMM:
     MAG_OFF = 0
     MAG_ON = 1
 
+    # Single-index electromagnet hold test (>253)
+    EMAG_TEST_MIN_MS = 1
+    EMAG_TEST_MAX_MS = 5000
+    EMAG_TEST_DEFAULT_MS = 200
+    EMAG_INDEX_MIN = 0
+    EMAG_INDEX_MAX = 255  # existence of an index is enforced on the ESP32
+
     DELIMITER = ","
+
+    # Piece IDs are transmitted as two uppercase hex digits (e.g. 0x1A -> "1A"),
+    ID_FORMAT = "02X"
+
+    # Hard upper bound on a single commanded move duration (ms)
+    MAX_DURATION_MS = 30000
+
+    # Minimum gap between two frames written to the wire (ms)
+    SEND_FRAME_SPACING_MS = 20
 
     # Serial read timeout (seconds) — controls how often worker checks stop flag
     READ_TIMEOUT_S = 0.05
 
-    # If the outgoing send queue exceeds this many frames, drop the oldest
-    # ones and flush the receive buffer to avoid processing stale responses.
     SEND_QUEUE_MAX_DEPTH = 4
-    # If the receive buffer holds more than this many bytes, discard it.
     RX_FLUSH_THRESHOLD_BYTES = 512
 
 
@@ -304,12 +319,14 @@ class PLANNING:
 
     DEFAULT_PLANNER = "Enhanced Conflict"
 
-    # Move duration defaults
-    DEFAULT_MOVE_DURATION_MS = 3000
-    HOME_MOVE_DURATION_MS = 5000
+    DEFAULT_MOVE_DURATION_MS = 3000  # fallback when a command carries no duration
+    NOMINAL_SPEED_MM_S = 100.0
+    MIN_SEGMENT_MM = 20.0
+    MIN_MOVE_MS = 250
+    MAX_MOVE_DURATION_MS = 10000
 
-    # SwarmPlanner tuning (retired — kept for reference)
-    # SWARM_GRID_MM, SWARM_MAX_ITER, SWARM_MAX_STALLS removed
+    # DEPRECATED: previously stamped onto every home / graveyard / FEN command
+    HOME_MOVE_DURATION_MS = MAX_MOVE_DURATION_MS
 
     # EnhancedConflictPlanner / ConflictPlanner tuning
     CONFLICT_MIN_SEGMENT_MM = 20.0
@@ -322,6 +339,15 @@ class PLANNING:
     CONFLICT_DETOUR_HOLD_ITERS = 3
     CONFLICT_MAX_DETOUR_CHAIN = 10
     CONFLICT_SERIAL_WAVE_SLACK_MS = 300
+    # Extra inter-wave gap that scales with the wave duration instead of being
+    # a fixed constant: at higher nominal speeds a fixed 300 ms is too small
+    # for the firmware to ramp, settle and report back.
+    CONFLICT_SERIAL_WAVE_SLACK_FRACTION = 0.25
+
+    # Heading error small enough that a separate rotate frame is pointless.
+    # Emitting a rotate frame for a ~0° turn sends a zero-distance command,
+    # which asks the firmware to drive at 0 mm/s for the whole rotate duration.
+    ROTATE_TOLERANCE_DEG = 5.0
     CONFLICT_DEBUG_LOGGING = True
     CONFLICT_ENABLE_UNSTICK = True
     CONFLICT_UNSTICK_GAP_MM = 5.0
@@ -377,28 +403,16 @@ class CHESS:
 
 
 # ---------------------------------------------------------------------------
-# ELECTROMAGNETS — physical electromagnet geometry and positions
-# All positions are in playing-area mm (same origin as piece coordinates).
-# ---------------------------------------------------------------------------
-class ELECTROMAGNETS:
-    # Ring geometry (mm)
-    OD_MM = 60.0  # outer diameter of the drawn ring indicator
-    ID_MM = 20.0  # inner diameter of the drawn ring indicator
-
-    # Centre positions (x_mm, y_mm) of each electromagnet in playing-area coords
-    POSITIONS = [
-        (250.0, 156.7),
-        (150.0, 156.7),
-        (200.0, 243.3),
-    ]
-
-
-# ---------------------------------------------------------------------------
 # SIMULATOR — software-in-the-loop motion simulator
 # ---------------------------------------------------------------------------
 class SIMULATOR:
-    # Nominal robot speed used when simulator is active
-    DEFAULT_SPEED_MM_S = 80.0
+    # Nominal robot speed used when simulator is active.  Derived from the
+    # planner constant so simulator and hardware share one speed definition.
+    DEFAULT_SPEED_MM_S = PLANNING.NOMINAL_SPEED_MM_S
+
+    # Upper bound on a duration-derived speed (mm/s).  Guards against a tiny
+    # duration_ms turning the simulator into a teleporter.
+    MAX_SPEED_MM_S = 500.0
 
     # Timer tick rate for simulated motion (20 Hz)
     UPDATE_INTERVAL_MS = 50

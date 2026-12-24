@@ -8,17 +8,18 @@
 // Set to DEBUG (4) to enable verbose debug output for a component.
 // Set to INFO (3) for normal operation.
 
-#define LOG_LEVEL_MAIN 3
-#define LOG_LEVEL_BATTERY 3
-#define LOG_LEVEL_DEVICE_ID 3
-#define LOG_LEVEL_ESPNOW 3
+#define LOG_LEVEL_MAIN 4
+#define LOG_LEVEL_BATTERY 4
+#define LOG_LEVEL_DEVICE_ID 4
+#define LOG_LEVEL_ESPNOW 4
 #define LOG_LEVEL_KINEMATICS 3
-#define LOG_LEVEL_POS_EST 3
+#define LOG_LEVEL_POS_EST 4
 #define LOG_LEVEL_MMC5633 3
 #define LOG_LEVEL_ROBOT 3
 
-#define SPAM_POSITION false
-#define ENABLE_BOT_WHILE_CHARGING true
+// #define SPAM_POSITION
+#define ENABLE_BOT_WHILE_CHARGING
+// #define EMAG_DEBUG_PRINT_MAGNITUDES
 #define CHARGE_TIMER_S 7200
 
 // ============================================================================
@@ -112,70 +113,21 @@
 #define WIFI_CHANNEL 6 // WiFi channel for ESP-NOW
 #define WIFI_POWER WIFI_POWER_8_5dBm
 
-// EXPERIMENTAL power saving config through duty cycling radio
-#define ESPNOW_WAKE_WINDOW_MS 4    // Radio-on time per duty cycle
-#define ESPNOW_WAKE_INTERVAL_MS 40 // Duty cycle period
 #define SYNC_DUTY_CYCLE_TIMEOUT_MS                                             \
-  30000 // Disable duty cycling if sync becomes stale
+  30000 // Disable wake window if sync goes stale
 
 // ============================================================================
 // Electromagnet Positioning System Configuration
 // ============================================================================
 
-// Electromagnet positions (x, y) in mm relative to the platform origin
-// Add one entry per electromagnet; array length must match EMAG_COUNT
-// TODO eventually these should be stored on the base station and sent
-// to each robot over ESP-NOW
-
-// #define EMAG_POSITIONS_MM                                                      \
-//   {                                                                            \
-//       {40.0f, 138.79f}, /* EMAG 1 */                                           \
-//       {84.0f, 215.0f},  /* EMAG 2 */                                           \
-//       {40.0f, 291.21f}, /* EMAG 3 */                                           \
-//   }
-
-#define EMAG_POSITIONS_MM                                                      \
-  {                                                                            \
-      {84.0f, 62.58f},   /* EMAG 0 */                                          \
-      {40.0f, 138.79f},  /* EMAG 1 */                                          \
-      {84.0f, 215.0f},   /* EMAG 2 */                                          \
-      {40.0f, 291.21f},  /* EMAG 3 */                                          \
-      {84.0f, 367.42f},  /* EMAG 4 */                                          \
-      {172.0f, 62.58f},  /* EMAG 5 */                                          \
-      {216.0f, 138.79f}, /* EMAG 6 */                                          \
-      {172.0f, 215.0f},  /* EMAG 7 */                                          \
-      {216.0f, 291.21f}, /* EMAG 8 */                                          \
-      {172.0f, 367.42f}, /* EMAG 9 */                                          \
-      {348.0f, 62.58f},  /* EMAG 10 */                                         \
-      {303.0f, 138.79f}, /* EMAG 11 */                                         \
-      {348.0f, 215.0f},  /* EMAG 12 */                                         \
-      {314.0f, 291.21f}, /* EMAG 13 */                                         \
-      {348.0f, 367.42f}, /* EMAG 14 */                                         \
-      {436.0f, 62.58f},  /* EMAG 15 */                                         \
-      {480.0f, 138.79f}, /* EMAG 16 */                                         \
-      {436.0f, 215.0f},  /* EMAG 17 */                                         \
-      {480.0f, 291.21f}, /* EMAG 18 */                                         \
-      {436.0f, 367.42f}, /* EMAG 19 */                                         \
-  }
-
-// Electromagnet frame timing setup
-#define EMAG_FRAME_LEN_MS 200 // Total frame length
-#define EMAG_COUNT 20         // Number of electromagnets in platform
-#define EMAG_FWD_ON_TIME_MS 4 // How long forward power is applied
-#define EMAG_REV_ON_TIME_MS 4 // How long reverse power is applied
-#define EMAG_TRIM_MS                                                           \
-  1.1 // Samples closer than this to state changes are ignored
-static_assert(EMAG_COUNT * (EMAG_FWD_ON_TIME_MS + EMAG_REV_ON_TIME_MS) <=
-                  EMAG_FRAME_LEN_MS,
-              "EMAG slot time * EMAG_COUNT exceeds EMAG_FRAME_LEN_MS");
+// Electromagnet frame timing setup, most vars setup by server
+#define EMAG_TRIM_MS 1.0 // Samples this close to state changes are ignored
 
 // Sampling
-#define EMAG_MIN_SAMPLE_PERIOD_US                                              \
-  950 // 1 kHz sampling rate but actually 1050hz measured
-#define EMAG_SAMPLE_TIME_US 1200 // Sensor read delay, needed for time sync
-#define MAX_SAMPLES_PER_EMAG                                                   \
-  ((EMAG_FWD_ON_TIME_MS + EMAG_REV_ON_TIME_MS) * 1000 /                        \
-   EMAG_MIN_SAMPLE_PERIOD_US)
+#define EMAG_MIN_SAMPLE_PERIOD_US 1100 // 1 kHz nominal
+#define EMAG_SAMPLE_TIME_US 700 // Sensor read delay, needed for time sync
+#define MAX_SAMPLES_PER_EMAG 20 // increase this if using longer mag on times
+#define MAX_EMAGS_SUPPORTED 20  // For initialization of some arrays
 
 // Stale-read realignment
 #define EMAG_STALE_REALIGN_THRESHOLD                                           \

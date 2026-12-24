@@ -16,7 +16,6 @@ configuration constants are in `include/config.h`.
 | `ElectromagnetTask` | 1 | 4 | Drive electromagnets in a repeating timed frame for synchronized localization |
 | `ESPNowTask` | 0 | 3 | Poll command queue, ESP-NOW broadcast to bots, collect ACK/NACK/mag field responses |
 | `SerialTask` | 0 | 3 | Parse incoming USB serial CSV, enqueue structured commands, package outgoing serial commands |
-| `GUITask` | 0 | 2 | Serve web interface for position tracking and manual control (conditional on `ENABLE_WEB_GUI`) |
 | `JoystickTask` | 1 | 2 | Read joystick input and send real-time steering commands (conditional on `ENABLE_JOYSTICK_MODE`) |
 | `LEDStatusTask` | 0 | 1 | Status LED indicator |
 
@@ -39,3 +38,7 @@ configuration constants are in `include/config.h`.
 ```bash
 pio run --target upload
 ```
+
+## TODO
+GUI task has been deprecated and removed. Still a lot of messaging connections that can be cleaned.
+Also this whole repo could use a big refactor and cleanup :)
