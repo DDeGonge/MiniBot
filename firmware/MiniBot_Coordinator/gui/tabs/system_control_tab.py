@@ -94,6 +94,17 @@ class SystemControlTab(QWidget):
 
         root.addWidget(poll_group)
 
+        # --- Electromagnets ---
+        mag_group = QGroupBox("Electromagnets")
+        ml = QVBoxLayout(mag_group)
+
+        self._mag_check = QCheckBox("Enable Electromagnet")
+        self._mag_check.setChecked(False)
+        self._mag_check.toggled.connect(self._on_mag_check)
+        ml.addWidget(self._mag_check)
+
+        root.addWidget(mag_group)
+
         # --- Electromagnet Sync ---
         sync_group = QGroupBox("Electromagnet Sync")
         sl = QVBoxLayout(sync_group)

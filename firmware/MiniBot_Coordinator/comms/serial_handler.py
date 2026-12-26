@@ -62,6 +62,7 @@ class _SerialWorker(QObject):
         self._send_queue: queue.Queue[bytes] = queue.Queue()
         self._serial: Optional[serial.Serial] = None
         self._rx_buf: bytes = b""  # incomplete-line carry buffer
+        self._rx_warn_at: int = COMM.RX_FLUSH_THRESHOLD_BYTES
 
     # ------------------------------------------------------------------
     # Public API (called from GUI thread — thread-safe via queue / flags)
@@ -139,11 +140,20 @@ class _SerialWorker(QObject):
                         if line:
                             self._dispatch(line)
 
-                    if len(self._rx_buf) > COMM.RX_FLUSH_THRESHOLD_BYTES:
-                        self.worker_error.emit(
-                            f"RX carry buffer {len(self._rx_buf)} bytes with no "
-                            f"newline (kept, not flushed)"
+                    size = len(self._rx_buf)
+                    if size <= COMM.RX_FLUSH_THRESHOLD_BYTES:
+                        self._rx_warn_at = COMM.RX_FLUSH_THRESHOLD_BYTES
+                    elif size > self._rx_warn_at:
+                        # Report again only after the buffer doubles
+                        self._rx_warn_at = size * 2
+                        report = (
+                            f"RX carry buffer {size} bytes with no newline "
+                            f"(kept, not flushed) at {self._baud_rate} baud\n"
+                            f"first: {self._rx_buf[:120]!r}\n"
+                            f"last:  {self._rx_buf[-120:]!r}"
                         )
+                        print(report, flush=True)
+                        self.worker_error.emit(report)
 
                 except serial.SerialException as exc:
                     self.worker_error.emit(f"Read error: {exc}")

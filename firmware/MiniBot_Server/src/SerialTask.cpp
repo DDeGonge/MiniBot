@@ -19,9 +19,11 @@ static int s_lineLen = 0;
 // Helpers
 // ============================================================
 
-// Parse a target ID token that may be decimal ("5") or hex ("0x05")
+// Parse a target ID token. IDs are always hex, with or without a "0x" prefix
+// ("1A", "0x1A"). Base 0 must not be used: it reads "0A" as octal and "10" as
+// decimal.
 static inline uint8_t parseID(const char *token) {
-  return (uint8_t)strtol(token, NULL, 0);
+  return (uint8_t)strtol(token, NULL, 16);
 }
 
 // ============================================================
@@ -276,14 +278,16 @@ void serialTask(void *parameter) {
       static char txBatch[512];
       int batchLen = 0;
       GUIStatus status;
-      while (xQueueReceive(pythonStatusQueue, &status, 0) == pdPASS) {
+      // Peek first: an item leaves the queue only once its line is in the batch
+      while (xQueuePeek(pythonStatusQueue, &status, 0) == pdPASS) {
         int remaining = (int)sizeof(txBatch) - batchLen;
-        if (remaining <= 1)
-          break; // batch full; remainder stays in queue for next cycle
         int n = formatStatusInto(txBatch + batchLen, remaining, status);
-        if (n > 0 && n < remaining) {
+        if (n >= remaining)
+          break; // batch full; this item and the rest wait for the next cycle
+        if (n > 0) {
           batchLen += n;
         }
+        xQueueReceive(pythonStatusQueue, &status, 0);
       }
       if (batchLen > 0) {
         Serial.write((const uint8_t *)txBatch, batchLen);
