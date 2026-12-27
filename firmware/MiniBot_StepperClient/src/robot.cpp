@@ -59,10 +59,9 @@ void Robot::updateEstimatedPosition() {
 }
 
 void Robot::setTruePose(float x, float y, float theta, float confidence) {
-  // if (is_moving) {
-  //     // Don't update true pose while actively moving, steppers induce too
-  //     much noise return;
-  // }
+  if (is_moving) {
+    return;
+  }
 
   uint32_t now_us = micros();
   xSemaphoreTake(true_pose_mutex, portMAX_DELAY);
@@ -443,8 +442,13 @@ void Robot::setTargetPose(MotionCommand target) {
       motion_type = MotionType::STRAIGHT_LINE;
       ESP_LOGD(TAG, "Type: STRAIGHT_LINE (backward)");
     } else {
+#ifdef ENABLE_ARC_MOTION
       motion_type = MotionType::ARC_THEN_ROTATE;
       ESP_LOGD(TAG, "Type: ARC_THEN_ROTATE");
+#else
+      motion_type = MotionType::ROTATE_THEN_STRAIGHT;
+      ESP_LOGD(TAG, "Type: ROTATE_THEN_STRAIGHT (arc disabled)");
+#endif
     }
   }
 
@@ -476,6 +480,15 @@ void Robot::setTargetPose(MotionCommand target) {
     } else {
       executeStraightLine(signed_distance, move_duration_s);
     }
+    break;
+  }
+
+  case MotionType::ROTATE_THEN_STRAIGHT: {
+    // Arc motion disabled: rotate to face the target position, then drive
+    // straight to it (in reverse when that needs less turning overall) and
+    // rotate to the commanded heading.
+    executeRotateThenStraight(dx, dy, current_theta, move_duration_s,
+                              angle_delta);
     break;
   }
 
@@ -876,6 +889,71 @@ void Robot::executeArcToPosition(float dx, float dy, float current_theta,
   if (fabs(rotation_after_arc) > ANGLE_TOLERANCE_RAD && rotation_time_s > 0) {
     executeRotation(rotation_after_arc, rotation_time_s);
   }
+}
+
+// ============================================================================
+// Execute Rotate-To-Target then Straight Line (arc motion disabled)
+// ============================================================================
+
+void Robot::executeRotateThenStraight(float dx, float dy, float current_theta,
+                                      float target_time_s,
+                                      float final_angle_delta) {
+  float linear_distance = sqrt(dx * dx + dy * dy);
+
+  if (linear_distance < 0.1f)
+    return;
+
+  // Turn to face the target position first (fwd or rev), then drive straight to it
+  float heading_to_target = atan2(dy, dx);
+  float heading_error = normalizeAngle(heading_to_target - current_theta);
+  float first_rotation = heading_error;
+  float second_rotation = normalizeAngle(final_angle_delta - heading_error);
+  float forward_turn_rad = fabs(first_rotation) + fabs(second_rotation);
+  bool backward = (forward_turn_rad > M_PI);
+
+  if (backward) {
+    first_rotation =
+        normalizeAngle(heading_error - (heading_error > 0.0f ? M_PI : -M_PI));
+    second_rotation = normalizeAngle(final_angle_delta - first_rotation);
+  }
+
+  float straight_distance = backward ? -linear_distance : linear_distance;
+
+  // Turns already inside tolerance are skipped entirely
+  if (fabs(first_rotation) < ANGLE_TOLERANCE_RAD)
+    first_rotation = 0.0f;
+  if (fabs(second_rotation) < ANGLE_TOLERANCE_RAD)
+    second_rotation = 0.0f;
+
+  // Time budget calculations
+  float rot_total_rad = fabs(first_rotation) + fabs(second_rotation);
+  float straight_time_s = target_time_s;
+  float first_rot_time_s = 0.0f;
+  float second_rot_time_s = 0.0f;
+
+  if (rot_total_rad > 0.0f) {
+    float rot_share = fminf(0.30f, 0.15f * (1.0f + rot_total_rad / M_PI));
+    float rot_time_s = target_time_s * rot_share;
+    straight_time_s = target_time_s - rot_time_s;
+    first_rot_time_s = rot_time_s * (fabs(first_rotation) / rot_total_rad);
+    second_rot_time_s = rot_time_s - first_rot_time_s;
+  }
+
+  ESP_LOGD(TAG,
+           "  RotateThenStraight: d=%.1f mm, %s, first=%.2f rad, second=%.2f rad",
+           linear_distance, backward ? "REVERSE" : "FORWARD", first_rotation,
+           second_rotation);
+  ESP_LOGD(TAG, "  Time split: turn=%.0f ms, straight=%.0f ms, turn=%.0f ms",
+           first_rot_time_s * 1000, straight_time_s * 1000,
+           second_rot_time_s * 1000);
+
+  if (first_rot_time_s > 0.0f)
+    executeRotation(first_rotation, first_rot_time_s);
+
+  executeStraightLine(straight_distance, straight_time_s);
+
+  if (second_rot_time_s > 0.0f)
+    executeRotation(second_rotation, second_rot_time_s);
 }
 
 // Helper to integrate distance traveled up to time t

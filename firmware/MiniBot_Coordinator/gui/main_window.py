@@ -23,6 +23,7 @@ Signal routing summary:
 
 from __future__ import annotations
 
+import logging
 import math
 import random
 import time
@@ -44,6 +45,7 @@ from PyQt6.QtWidgets import (
 
 from comms.protocol import build_position_request, build_position_command
 from comms.serial_handler import SerialHandler
+from comms.throttle import SendThrottle
 from config import COMM, GUI, PIECES, PLANNING, SIMULATOR
 from models.piece import BoardState
 from planning.base_planner import MoveCommand
@@ -55,6 +57,8 @@ from gui.tabs.debug_tab import DebugTab
 from gui.tabs.system_control_tab import SystemControlTab
 from gui.tabs.position_tracker_tab import PositionTrackerTab
 from gui.tabs.command_looper_tab import CommandLooperTab
+
+log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Application-wide dark theme stylesheet
@@ -298,13 +302,27 @@ class MainWindow(QMainWindow):
         self._simulator = MotionSimulator(self._board, parent=self)
         self._sim_mode = False  # True when debug tab simulator is active
 
-        # Sequence-wave dispatcher state.
+        # Sequence-wave dispatcher state (simulator path).
         self._pending_waves: List[List[MoveCommand]] = []
         self._active_wave_piece_ids: Set[int] = set()
         self._wave_running: bool = False
-        self._wave_timer = QTimer(self)
-        self._wave_timer.setSingleShot(True)
-        self._wave_timer.timeout.connect(self._on_wave_timer_timeout)
+
+        # Throttled serial dispatcher (see comms/throttle.py).  Outgoing
+        # commands are released in bounded batches so the Server's 10-slot
+        # command queue is never overflowed; a slot is freed only once the
+        # Server acknowledges the command that occupied it.
+        self._throttle = SendThrottle(
+            emit=self._emit_frame,
+            schedule=self._schedule_pacer,
+            log=self._push_connection_error,
+            on_done=self._on_dispatch_done,
+            cap=int(COMM.SEND_INFLIGHT_CAP),
+            ack_timeout_s=COMM.SEND_ACK_TIMEOUT_MS / 1000.0,
+            retry_s=COMM.SEND_PACER_RETRY_MS / 1000.0,
+        )
+        self._pacer_timer = QTimer(self)
+        self._pacer_timer.setSingleShot(True)
+        self._pacer_timer.timeout.connect(self._on_pacer_timeout)
 
         # Auto-poll timer (fires POLL at the configured interval when connected)
         self._poll_timer = QTimer(self)
@@ -474,6 +492,7 @@ class MainWindow(QMainWindow):
         self._handler.raw_line_received.connect(self._debug_tab.on_raw_line_received)
         self._handler.wire_write.connect(self._debug_tab.on_wire_write)
         self._handler.ack_received.connect(self._debug_tab.on_ack_received)
+        self._handler.ack_received.connect(self._on_ack_for_throttle)
         self._handler.error_received.connect(self._debug_tab.on_error_received)
         self._handler.position_received.connect(self._track_tab.on_position_received)
         self._handler.connection_changed.connect(self._on_connection_changed)
@@ -548,15 +567,21 @@ class MainWindow(QMainWindow):
     def _on_send_move_commands(self, commands: List[MoveCommand]) -> None:
         """Dispatch commands in sequence-number waves.
 
-        All commands sharing the same sequence_num are sent in parallel as one
-        wave. Later waves are delayed until the active wave is considered done.
+        All commands sharing the same sequence_num are sent as one wave.
+        In simulator mode waves advance as each robot reports completion.
+        Over the wire the whole plan is handed to the send throttle, which
+        paces frames so the Server's bounded command queue is never overflowed
+        and no wave is written before the previous one has had time to run.
         """
         if not commands:
             return
 
         self._reset_wave_dispatch()
         self._pending_waves = self._group_by_sequence(commands)
-        self._dispatch_next_wave()
+        if self._sim_mode:
+            self._dispatch_next_wave()
+        else:
+            self._start_serial_dispatch()
 
     @pyqtSlot(bytes)
     def _on_debug_send_raw(self, data: bytes) -> None:
@@ -697,6 +722,17 @@ class MainWindow(QMainWindow):
         self._btn_disconnect.setEnabled(False)
         self._status_bar.showMessage(f"Serial error: {message}")
 
+    def _push_connection_error(self, message: str) -> None:
+        """Surface a dispatch warning (skipped command, ACK timeout, etc.).
+
+        Unlike a hard serial error this does not mean the link is dead, so it
+        is logged to the debug tab and status bar without touching the
+        connection status label or the connect/disconnect buttons.
+        """
+        log.warning(message)
+        self._debug_tab.on_sim_log(message)
+        self._status_bar.showMessage(message)
+
     @pyqtSlot(bool)
     def _on_hide_stale_changed(self, hide: bool) -> None:
         self._hide_stale = hide
@@ -737,8 +773,17 @@ class MainWindow(QMainWindow):
 
     @pyqtSlot()
     def _on_poll_timer(self) -> None:
-        """Periodically request a position update from all bots."""
-        if self._handler.is_connected and self._poll_enabled:
+        """Periodically request a position update from all bots.
+
+        Suppressed while the send throttle is dispatching a plan: poll ACKs
+        share the Server's command queue and would otherwise free motion
+        slots early.  Positions still update from the motion ACKs themselves.
+        """
+        if (
+            self._handler.is_connected
+            and self._poll_enabled
+            and not self._throttle.active
+        ):
             self._handler.send(build_position_request(self._poll_target))
 
     # ------------------------------------------------------------------
@@ -807,7 +852,8 @@ class MainWindow(QMainWindow):
         return [grouped[seq] for seq in sorted(grouped.keys())]
 
     def _reset_wave_dispatch(self) -> None:
-        self._wave_timer.stop()
+        self._pacer_timer.stop()
+        self._throttle.reset()
         self._pending_waves = []
         self._active_wave_piece_ids.clear()
         self._wave_running = False
@@ -821,10 +867,7 @@ class MainWindow(QMainWindow):
         wave = self._pending_waves.pop(0)
         self._wave_running = True
 
-        if self._sim_mode:
-            self._dispatch_wave_sim(wave)
-        else:
-            self._dispatch_wave_serial(wave)
+        self._dispatch_wave_sim(wave)
 
     def _dispatch_wave_sim(self, wave: List[MoveCommand]) -> None:
         self._simulator.speed_mm_s = self._debug_tab.simulator_speed_mm_s
@@ -835,46 +878,65 @@ class MainWindow(QMainWindow):
         if not self._active_wave_piece_ids:
             self._dispatch_next_wave()
 
-    def _dispatch_wave_serial(self, wave: List[MoveCommand]) -> None:
-        max_duration_ms = 0
-        for cmd in wave:
-            # One bad command must not strand every remaining wave: a raise
-            # here previously aborted the loop before _wave_timer.start(), so
-            # _pending_waves was never drained again and the rest of the plan
-            # disappeared with no error surfaced.
-            try:
-                est_ms = self._send_serial_move(cmd)
-            except Exception as exc:
-                log.exception("Skipping command for 0x%02X", cmd.piece_id)
-                self._push_connection_error(f"Skipped 0x{cmd.piece_id:02X}: {exc}")
-                continue
-            if est_ms > max_duration_ms:
-                max_duration_ms = est_ms
+    def _start_serial_dispatch(self) -> None:
+        """Hand every planned frame to the send throttle.
 
-        # Gate the next wave with a conservative timing window.  The slack
-        # scales with the wave duration instead of being a fixed 300 ms, which
-        # is too small for the firmware to ramp, settle and report back once
-        # robots run at PLANNING.NOMINAL_SPEED_MM_S.
-        slack_ms = int(PLANNING.CONFLICT_SERIAL_WAVE_SLACK_MS) + int(
-            max_duration_ms * float(PLANNING.CONFLICT_SERIAL_WAVE_SLACK_FRACTION)
-        )
-        wait_ms = max(1, max_duration_ms + slack_ms)
-        self._wave_timer.start(wait_ms)
+        Frames are built for all waves up front and tagged with the earliest
+        monotonic time each wave may begin (its "start gate").  The throttle
+        releases them in bounded batches paced by Server ACKs, so the Server's
+        10-slot command queue is never overflowed and no wave is written before
+        the previous one has had time to ramp, run and settle.
+        """
+        frames: List[Tuple[bytes, int, float]] = []
+        gate = time.monotonic()
+        for wave in self._pending_waves:
+            wave_frames: List[Tuple[bytes, int]] = []
+            max_duration_ms = 0
+            for cmd in wave:
+                # One bad command must not strand every remaining wave.
+                try:
+                    cmd_frames, est_ms = self._build_move_frames(cmd)
+                except Exception as exc:
+                    log.exception("Skipping command for 0x%02X", cmd.piece_id)
+                    self._push_connection_error(
+                        f"Skipped 0x{cmd.piece_id:02X}: {exc}"
+                    )
+                    continue
+                wave_frames.extend(cmd_frames)
+                if est_ms > max_duration_ms:
+                    max_duration_ms = est_ms
+            for data, pid in wave_frames:
+                frames.append((data, pid, gate))
+            # Next wave may not start until this wave's robots have had time to
+            # run; the slack scales with the wave duration, matching the old
+            # per-wave timer.
+            slack_ms = int(PLANNING.CONFLICT_SERIAL_WAVE_SLACK_MS) + int(
+                max_duration_ms * float(PLANNING.CONFLICT_SERIAL_WAVE_SLACK_FRACTION)
+            )
+            gate += (max_duration_ms + slack_ms) / 1000.0
 
-    def _send_serial_move(self, cmd: MoveCommand) -> int:
+        if not frames:
+            return
+        self._throttle.load(frames)
+        self._throttle.start()
+
+    def _build_move_frames(self, cmd: MoveCommand) -> Tuple[List[Tuple[bytes, int]], int]:
+        """Build the wire frames for one move (optional rotate frame + move frame).
+
+        Returns the frames as ``(bytes, piece_id)`` plus the estimated duration
+        in ms.  Sends nothing; the caller decides how to pace them.
+        """
         piece = self._board.get_piece(cmd.piece_id)
         if piece is None:
             theta = cmd.target_theta if cmd.target_theta is not None else 0.0
-            self._handler.send(
-                build_position_command(
-                    cmd.piece_id,
-                    cmd.target_x_mm,
-                    cmd.target_y_mm,
-                    theta,
-                    cmd.duration_ms,
-                )
+            frame = build_position_command(
+                cmd.piece_id,
+                cmd.target_x_mm,
+                cmd.target_y_mm,
+                theta,
+                cmd.duration_ms,
             )
-            return max(1, cmd.duration_ms)
+            return [(frame, cmd.piece_id)], max(1, cmd.duration_ms)
 
         dx = cmd.target_x_mm - piece.x_mm
         dy = cmd.target_y_mm - piece.y_mm
@@ -893,6 +955,7 @@ class MainWindow(QMainWindow):
             (rotate_theta - piece.orientation_deg + 180.0) % 360.0 - 180.0
         )
         rot_duration_ms = 0
+        frames: List[Tuple[bytes, int]] = []
         # Skip the rotate frame entirely when the heading is already close enough:
         # it targets the point the robot is standing on, so a zero-distance
         # frame commands 0 mm/s for the whole rotate duration before the real
@@ -906,26 +969,60 @@ class MainWindow(QMainWindow):
                     * 1000
                 ),
             )
-            self._handler.send(
-                build_position_command(
+            frames.append(
+                (
+                    build_position_command(
+                        cmd.piece_id,
+                        piece.x_mm,
+                        piece.y_mm,
+                        rotate_theta,
+                        rot_duration_ms,
+                    ),
                     cmd.piece_id,
-                    piece.x_mm,
-                    piece.y_mm,
-                    rotate_theta,
-                    rot_duration_ms,
                 )
             )
-
-        self._handler.send(
-            build_position_command(
+        frames.append(
+            (
+                build_position_command(
+                    cmd.piece_id,
+                    cmd.target_x_mm,
+                    cmd.target_y_mm,
+                    rotate_theta,
+                    cmd.duration_ms,
+                ),
                 cmd.piece_id,
-                cmd.target_x_mm,
-                cmd.target_y_mm,
-                rotate_theta,
-                cmd.duration_ms,
             )
         )
-        return rot_duration_ms + max(1, int(cmd.duration_ms))
+        return frames, rot_duration_ms + max(1, int(cmd.duration_ms))
+
+    def _send_serial_move(self, cmd: MoveCommand) -> int:
+        """Send a single move directly (used by the command looper).
+
+        A lone move is at most two frames, well within the Server's command
+        queue, so it is written straight away rather than through the throttle.
+        """
+        frames, est_ms = self._build_move_frames(cmd)
+        for data, _pid in frames:
+            self._handler.send(data)
+        return est_ms
+
+    # --- send-throttle callbacks -------------------------------------------
+
+    def _emit_frame(self, frame: Tuple[bytes, int]) -> None:
+        self._handler.send(frame[0])
+
+    def _schedule_pacer(self, delay_s: float) -> None:
+        self._pacer_timer.start(max(1, int(delay_s * 1000)))
+
+    def _on_pacer_timeout(self) -> None:
+        self._throttle.tick()
+
+    def _on_ack_for_throttle(self, piece_id: int) -> None:
+        if self._throttle.active:
+            self._throttle.ack(piece_id)
+
+    def _on_dispatch_done(self) -> None:
+        self._status_bar.showMessage("Move sequence complete")
 
     @pyqtSlot(int)
     def _on_sim_move_complete(self, piece_id: int) -> None:
@@ -934,11 +1031,3 @@ class MainWindow(QMainWindow):
         self._active_wave_piece_ids.discard(piece_id)
         if not self._active_wave_piece_ids:
             self._dispatch_next_wave()
-
-    @pyqtSlot()
-    def _on_wave_timer_timeout(self) -> None:
-        if self._sim_mode:
-            return
-        if not self._wave_running:
-            return
-        self._dispatch_next_wave()

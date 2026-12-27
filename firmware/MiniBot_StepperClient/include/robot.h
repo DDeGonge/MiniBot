@@ -13,7 +13,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-enum class MotionType { NONE, ROTATION_ONLY, STRAIGHT_LINE, ARC_THEN_ROTATE };
+enum class MotionType { NONE, ROTATION_ONLY, STRAIGHT_LINE, ARC_THEN_ROTATE,
+                        ROTATE_THEN_STRAIGHT };
 
 class Robot {
 public:
@@ -250,6 +251,8 @@ private:
   void executeStraightLine(float distance_mm, float target_time_s);
   void executeArcToPosition(float dx, float dy, float current_theta,
                             float target_time_s, float final_angle_delta);
+  void executeRotateThenStraight(float dx, float dy, float current_theta,
+                                 float target_time_s, float final_angle_delta);
 
   // Helper to integrate wheel distance from motion profile
   float integrateDistance(const WheelMotion &m, float t);

@@ -203,7 +203,7 @@ class PIECES:
 # ---------------------------------------------------------------------------
 class COMM:
     DEFAULT_BAUD_RATE = 921600
-    DEFAULT_POLL_INTERVAL_MS = 2000  # milliseconds between auto-polls
+    DEFAULT_POLL_INTERVAL_MS = 1000  # milliseconds between auto-polls
     ENCODING = "ascii"
     TERMINATOR = "\n"
     MSG_PREFIX = ">"  # all frames begin with this character
@@ -251,8 +251,30 @@ class COMM:
     # Serial read timeout (seconds) — controls how often worker checks stop flag
     READ_TIMEOUT_S = 0.05
 
-    SEND_QUEUE_MAX_DEPTH = 4
+    SEND_QUEUE_MAX_DEPTH = 6
     RX_FLUSH_THRESHOLD_BYTES = 512
+
+    # --- Outgoing-command throttling (host-side pacing) ---
+    # The Server's command queue holds only 10 commands (MiniBot_Server
+    # QueueStructs.cpp: xQueueCreate(10, ...)); SerialTask pushes each inbound
+    # line with a non-blocking xQueueSend and drops it with ">ERR,queue full"
+    # once the queue is full.  ESPNowTask then drains that queue one command
+    # at a time, blocking up to 500 ms per position command waiting for the
+    # robot's ACK.  Dumping a whole wave at once therefore overflows the queue
+    # and silently loses moves.  The coordinator keeps at most this many
+    # commands in flight (written but not yet acknowledged), leaving margin
+    # for poll / system frames that share the same queue.
+    SEND_INFLIGHT_CAP = 6
+
+    # If an in-flight command's ACK has not returned within this window, assume
+    # the ACK was lost and free the slot so dispatch keeps making progress
+    # instead of stalling forever.  Comfortably above the Server's 500 ms
+    # per-command ACK wait.
+    SEND_ACK_TIMEOUT_MS = 1200
+
+    # Cadence at which the dispatcher retries while it is waiting on ACK feedback
+    # or on a wave's start gate.
+    SEND_PACER_RETRY_MS = 60
 
 
 # ---------------------------------------------------------------------------
@@ -260,8 +282,8 @@ class COMM:
 # ---------------------------------------------------------------------------
 class GUI:
     WINDOW_TITLE = "MiniBot Chess Swarm Coordinator"
-    WINDOW_MIN_WIDTH = 1300
-    WINDOW_MIN_HEIGHT = 750
+    WINDOW_MIN_WIDTH = 1700
+    WINDOW_MIN_HEIGHT = 820
 
     SCALE_FACTOR = 1.5  # px per mm (canvas logical → screen pixels)
 
@@ -347,7 +369,7 @@ class PLANNING:
     # Heading error small enough that a separate rotate frame is pointless.
     # Emitting a rotate frame for a ~0° turn sends a zero-distance command,
     # which asks the firmware to drive at 0 mm/s for the whole rotate duration.
-    ROTATE_TOLERANCE_DEG = 5.0
+    ROTATE_TOLERANCE_DEG = 1.0
     CONFLICT_DEBUG_LOGGING = True
     CONFLICT_ENABLE_UNSTICK = True
     CONFLICT_UNSTICK_GAP_MM = 5.0

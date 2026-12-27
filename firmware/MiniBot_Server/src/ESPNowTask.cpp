@@ -106,6 +106,10 @@ void onDataRecv(const uint8_t *mac_addr, const uint8_t *incomingData, int len) {
       status.batteryVoltage = ack.battery_voltage;
       status.magnetFieldValid = false;
 
+      // Single status broadcast for this ACK: this is what puts the ">3," line
+      // on the wire for the Coordinator. Do NOT broadcast the same ACK again
+      // from espNowTask() response-collection loops - that duplicates the
+      // Coordinator's "ACK 0x.." entry (see the broadcast-request path below).
       broadcastStatus(status);
       DEBUG_PRINTLN("  -> Broadcast to all status queues");
       return;
@@ -255,27 +259,33 @@ void espNowTask(void *parameter) {
             uint32_t startTime = millis();
 
             if (cmd->targetID == 0xFF) {
-              // Broadcast request: collect all responses during the full window
+              // Broadcast request: collect all responses during the full window.
+              // onDataRecv() already pushed this ACK's GUIStatus to every status
+              // queue, so the ">3," line for this robot is already on the wire.
+              uint8_t seenIDs[32];
+              uint8_t seenCount = 0;
               while ((millis() - startTime) < 500) {
                 if (xQueueReceive(ackQueue, &ack, pdMS_TO_TICKS(10)) ==
                     pdPASS) {
                   if (ack.msg_type == MSG_TYPE_ACK_MESSAGE) {
-                    DEBUG_PRINTF(
-                        "ACK received from robot 0x%02X (broadcast req)\n",
-                        ack.responderID);
-                    GUIStatus status;
-                    status.targetID = ack.responderID;
-                    status.ackReceived = true;
-                    status.currentX = ack.x;
-                    status.currentY = ack.y;
-                    status.currentAngle = ack.orientation_rad;
-                    status.timestamp = ack.timestamp;
-                    status.batteryVoltage = ack.battery_voltage;
-                    status.magnetFieldValid = false;
-                    broadcastStatus(status);
+                    bool alreadySeen = false;
+                    for (uint8_t i = 0; i < seenCount; i++) {
+                      if (seenIDs[i] == ack.responderID) {
+                        alreadySeen = true;
+                        break;
+                      }
+                    }
+                    if (!alreadySeen && seenCount < 32) {
+                      seenIDs[seenCount++] = ack.responderID;
+                    }
+                    DEBUG_PRINTF("ACK from robot 0x%02X (broadcast req)%s\n",
+                                 ack.responderID,
+                                 alreadySeen ? " [repeat]" : "");
                   }
                 }
               }
+              DEBUG_PRINTF("Broadcast position request: %u robots acked\n",
+                           (unsigned)seenCount);
             } else {
               // Unicast request: wait for the specific robot's ACK
               bool ackReceived = false;

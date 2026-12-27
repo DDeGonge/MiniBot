@@ -40,33 +40,6 @@ void KinematicsController_Task(void *pvParameters) {
   MotionCommand cmd_buffer;
   MotorTestRequest motor_test_buffer;
 
-  // debug cmds
-  // MotionCommand cmd0 = {75.0f, 75.0f, 0.0f,   700.0f};
-  // MotionCommand cmd1 = {225.0f, 75.0f, 0.0f,   1000.0f};
-  // MotionCommand cmd2 = {225.0f, 75.0f, 1.571f, 700.0f};
-  // MotionCommand cmd3 = {225.0f, 225.0f, 1.571f, 1000.0f};
-  // MotionCommand cmd4 = {225.0f, 225.0f, 0.0f,   700.0f};
-  // MotionCommand cmd5 = {75.0f, 225.0f, 0.0f,   1000.0f};
-  // MotionCommand cmd6 = {75.0f, 225.0f, 1.571f, 700.0f};
-  // MotionCommand cmd7 = {75.0f, 75.0f, 1.571f, 1000.0f};
-
-  // debug loop
-  // vTaskDelay(pdMS_TO_TICKS(3000));
-  // while (1) {
-  //     robot->setTargetPose(cmd0);
-  //     vTaskDelay(pdMS_TO_TICKS(5000));
-  //     robot->setTargetPose(cmd1);
-  //     robot->setTargetPose(cmd2);
-  //     vTaskDelay(pdMS_TO_TICKS(5000));
-  //     robot->setTargetPose(cmd3);
-  //     robot->setTargetPose(cmd4);
-  //     vTaskDelay(pdMS_TO_TICKS(5000));
-  //     robot->setTargetPose(cmd5);
-  //     robot->setTargetPose(cmd6);
-  //     vTaskDelay(pdMS_TO_TICKS(5000));
-  //     robot->setTargetPose(cmd7);
-  // }
-
   while (1) {
     uint32_t current_us = micros();
 
@@ -114,7 +87,6 @@ void KinematicsController_Task(void *pvParameters) {
         robot->stopMotorTest();
       }
 
-      // tbd if I want to move this before the dequeue or not
       if (robot->getBatteryCritical()) {
         ESP_LOGW(TAG, "Battery voltage critical, ignoring motion command");
         if (!EspNowCommunicator_SendAlert(ERR_LOW_BATTERY)) {

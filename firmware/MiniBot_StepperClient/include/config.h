@@ -96,8 +96,12 @@
 #define MOTOR_TEST_TIMEOUT_MS 1000 // Timeout for motor test commands
 
 #define POSITION_TOLERANCE_MM 2.0f // Position error tolerance
-#define ANGLE_TOLERANCE_RAD 0.05f  // ~3 degrees angle tolerance
+#define ANGLE_TOLERANCE_RAD 0.1f   // ~6 degrees angle tolerance
 #define MIN_ARC_RADIUS_MM 5.0f     // Minimum arc radius before fallback
+// Arc motion (curving one wheel faster than the other) is temporarily
+// disabled. Commands that would need an arc instead rotate in place to face
+// the target position and then drive straight to it. Uncomment to re-enable.
+// #define ENABLE_ARC_MOTION
 
 // ============================================================================
 // Motion Queue Configuration
@@ -130,8 +134,7 @@
 #define MAX_EMAGS_SUPPORTED 20  // For initialization of some arrays
 
 // Stale-read realignment
-#define EMAG_STALE_REALIGN_THRESHOLD                                           \
-  10 // Consecutive stale reads that trigger a frame abort + realign
+#define EMAG_STALE_REALIGN_THRESHOLD  10 // Consecutive stale reads to trigger
 #define EMAG_REALIGN_SAMPLES 20
 #define EMAG_REALIGN_POLL_TIMEOUT_MS 30
 

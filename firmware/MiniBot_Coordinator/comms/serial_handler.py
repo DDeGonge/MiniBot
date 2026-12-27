@@ -23,7 +23,7 @@ import serial.tools.list_ports
 
 from PyQt6.QtCore import QObject, QThread, pyqtSignal, pyqtSlot
 
-from comms.protocol import parse_line, ParsedMessage, _parse_id
+from comms.protocol import parse_line, ParsedMessage, build_ping, _parse_id
 from config import COMM
 
 # ---------------------------------------------------------------------------
@@ -89,13 +89,20 @@ class _SerialWorker(QObject):
                 self._baud_rate,
                 timeout=COMM.READ_TIMEOUT_S,
             )
-            self.connection_changed.emit(True)
         except serial.SerialException as exc:
             self.worker_error.emit(f"Cannot open {self._port_name}: {exc}")
             self.finished.emit()
             return
 
         try:
+            try:
+                self._wait_for_server()
+            except serial.SerialException as exc:
+                self.worker_error.emit(f"Connect error: {exc}")
+                self._running = False
+            if self._running:
+                self.connection_changed.emit(True)
+
             while self._running:
                 backlog = self._send_queue.qsize()
                 if backlog > COMM.SEND_QUEUE_MAX_DEPTH:
@@ -174,6 +181,34 @@ class _SerialWorker(QObject):
     def stop(self) -> None:
         """Signal the run loop to exit cleanly."""
         self._running = False
+
+    def _wait_for_server(self, timeout_s: float = 5.0) -> None:
+        """Ping until the server replies, then discard everything received.
+
+        Drops the ESP32 boot ROM output, which is sent at 115200 baud and
+        arrives as \\x00 / \\x80 garbage at higher rates.
+        """
+        pong = f"{COMM.MSG_PREFIX}{COMM.RESP_PONG}".encode("ascii")
+        deadline = time.monotonic() + timeout_s
+        next_ping = 0.0
+        seen = b""
+        while self._running and time.monotonic() < deadline:
+            if time.monotonic() >= next_ping:
+                self._serial.write(build_ping())
+                next_ping = time.monotonic() + 0.2
+            waiting = self._serial.in_waiting
+            chunk = self._serial.read(waiting or 1)
+            seen = seen[-16:] + chunk if chunk else seen
+            if pong in seen:
+                time.sleep(0.05)  # let replies to earlier pings arrive
+                break
+        else:
+            if self._running:
+                self.worker_error.emit(
+                    f"No ping reply within {timeout_s:.0f} s; connecting anyway"
+                )
+        self._serial.reset_input_buffer()
+        self._rx_buf = b""
 
     # ------------------------------------------------------------------
     # Internal
