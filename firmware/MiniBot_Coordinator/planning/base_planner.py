@@ -177,6 +177,35 @@ class BasePlanner(ABC):
             cmd.duration_ms = BasePlanner.duration_for_distance(dist)
             cursor[cmd.piece_id] = (cmd.target_x_mm, cmd.target_y_mm)
 
+    @staticmethod
+    def group_by_sequence(commands: List[MoveCommand]) -> List[List[MoveCommand]]:
+        """Split a command list into waves, one wave per sequence_num.
+
+        Commands sharing a sequence_num move simultaneously; lower numbers
+        move first.  This is the single definition of "what is a wave" — the
+        dispatcher and the tests must agree on it.
+        """
+        grouped: Dict[int, List[MoveCommand]] = {}
+        for cmd in sorted(commands, key=lambda c: (c.sequence_num, c.piece_id)):
+            grouped.setdefault(cmd.sequence_num, []).append(cmd)
+        return [grouped[seq] for seq in sorted(grouped.keys())]
+
+    @staticmethod
+    def offset_sequence_numbers(commands: List[MoveCommand], offset: int) -> None:
+        """Shift every sequence_num in ``commands`` by ``offset``, in place.
+
+        Used when appending a plan to a queue that already holds one.  Each
+        planner numbers its waves from 0, so a second plan's wave 0 would
+        otherwise be merged into the first plan's wave 0 and dispatched
+        simultaneously — even though it was planned assuming the first plan
+        had already completed.  Offsetting keeps the plans sequential.
+        """
+        if offset == 0:
+            return
+        for cmd in commands:
+            cmd.sequence_num += offset
+
+
 
 # ---------------------------------------------------------------------------
 # Factory helper — load a planner by display name from the registry

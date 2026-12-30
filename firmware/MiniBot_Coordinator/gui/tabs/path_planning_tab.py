@@ -646,6 +646,14 @@ class PathPlanningTab(QWidget):
             for pid, pos in snap_positions.items():
                 if pid not in self._viz_positions:
                     self._viz_positions[pid] = pos
+        # Each planner numbers its waves from 0.  Appending a plan to a queue
+        # that already holds one would merge the two plans' wave 0 into a
+        # single simultaneous wave, even though the second plan was made
+        # assuming the first had already run.  Offset the new plan so the
+        # plans stay sequential.
+        if self._move_queue:
+            offset = max(c.sequence_num for c in self._move_queue) + 1
+            BasePlanner.offset_sequence_numbers(commands, offset)
         self._move_queue.extend(commands)
         for cmd in commands:
             label = (

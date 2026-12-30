@@ -44,11 +44,13 @@ from PyQt6.QtWidgets import (
 )
 
 from comms.protocol import build_position_request, build_position_command
+from comms.motion_frames import build_move_frames as encode_move_frames
+from comms.motion_frames import build_wave_frames as encode_wave_frames
 from comms.serial_handler import SerialHandler
 from comms.throttle import SendThrottle
 from config import COMM, GUI, PIECES, PLANNING, SIMULATOR
 from models.piece import BoardState
-from planning.base_planner import MoveCommand
+from planning.base_planner import BasePlanner, MoveCommand
 from simulation.simulator import MotionSimulator
 
 from gui.chessboard_widget import ChessBoardWidget
@@ -846,10 +848,7 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _group_by_sequence(commands: List[MoveCommand]) -> List[List[MoveCommand]]:
-        grouped: Dict[int, List[MoveCommand]] = {}
-        for cmd in sorted(commands, key=lambda c: (c.sequence_num, c.piece_id)):
-            grouped.setdefault(cmd.sequence_num, []).append(cmd)
-        return [grouped[seq] for seq in sorted(grouped.keys())]
+        return BasePlanner.group_by_sequence(commands)
 
     def _reset_wave_dispatch(self) -> None:
         self._pacer_timer.stop()
@@ -886,25 +885,34 @@ class MainWindow(QMainWindow):
         releases them in bounded batches paced by Server ACKs, so the Server's
         10-slot command queue is never overflowed and no wave is written before
         the previous one has had time to ramp, run and settle.
+
+        Every wave is encoded before any robot has physically moved, so the
+        segment origin cannot be read from the live board — it comes from a
+        per-piece pose cursor seeded from the board and advanced one wave at a
+        time.  A stale origin turns each wave's rotate frame into a real drive
+        back to where the piece started the plan.
         """
+        poses: Dict[int, Tuple[float, float, float]] = {
+            p.piece_id: (p.x_mm, p.y_mm, p.orientation_deg)
+            for p in self._board.all_pieces()
+        }
+
+        def _report(piece_id: int, exc: Exception) -> None:
+            # Called from inside build_wave_frames' except block, so the
+            # traceback is still available to log.exception.
+            log.exception("Skipping command for 0x%02X", piece_id)
+            self._push_connection_error(f"Skipped 0x{piece_id:02X}: {exc}")
+
         frames: List[Tuple[bytes, int, float]] = []
         gate = time.monotonic()
         for wave in self._pending_waves:
-            wave_frames: List[Tuple[bytes, int]] = []
-            max_duration_ms = 0
-            for cmd in wave:
-                # One bad command must not strand every remaining wave.
-                try:
-                    cmd_frames, est_ms = self._build_move_frames(cmd)
-                except Exception as exc:
-                    log.exception("Skipping command for 0x%02X", cmd.piece_id)
-                    self._push_connection_error(
-                        f"Skipped 0x{cmd.piece_id:02X}: {exc}"
-                    )
-                    continue
-                wave_frames.extend(cmd_frames)
-                if est_ms > max_duration_ms:
-                    max_duration_ms = est_ms
+            wave_frames, max_duration_ms, next_poses = encode_wave_frames(
+                wave, poses, on_error=_report
+            )
+            # Commit the cursor only once the whole wave is encoded: pieces
+            # inside one wave move simultaneously and must all be encoded
+            # against the same pre-wave snapshot.
+            poses.update(next_poses)
             for data, pid in wave_frames:
                 frames.append((data, pid, gate))
             # Next wave may not start until this wave's robots have had time to
@@ -920,88 +928,50 @@ class MainWindow(QMainWindow):
         self._throttle.load(frames)
         self._throttle.start()
 
-    def _build_move_frames(self, cmd: MoveCommand) -> Tuple[List[Tuple[bytes, int]], int]:
+    def _build_move_frames(
+        self,
+        cmd: MoveCommand,
+        pose: Optional[Tuple[float, float, float]] = None,
+    ) -> Tuple[List[Tuple[bytes, int]], int, Tuple[float, float, float]]:
         """Build the wire frames for one move (optional rotate frame + move frame).
 
-        Returns the frames as ``(bytes, piece_id)`` plus the estimated duration
-        in ms.  Sends nothing; the caller decides how to pace them.
+        Returns the frames as ``(bytes, piece_id)``, the estimated duration
+        in ms, and the pose the robot will stand on afterwards.  Sends nothing;
+        the caller decides how to pace them.
+
+        ``pose`` must be the position the robot will actually be at when the
+        first frame arrives.  When omitted it falls back to the live board,
+        which is only correct for a move being sent right now (the command
+        looper) — never for a plan encoded several waves ahead.
         """
-        piece = self._board.get_piece(cmd.piece_id)
-        if piece is None:
-            theta = cmd.target_theta if cmd.target_theta is not None else 0.0
-            frame = build_position_command(
-                cmd.piece_id,
-                cmd.target_x_mm,
-                cmd.target_y_mm,
-                theta,
-                cmd.duration_ms,
-            )
-            return [(frame, cmd.piece_id)], max(1, cmd.duration_ms)
-
-        dx = cmd.target_x_mm - piece.x_mm
-        dy = cmd.target_y_mm - piece.y_mm
-        dist = math.hypot(dx, dy)
-
-        if dist > 1.0:
-            fwd = math.degrees(math.atan2(dy, dx)) % 360.0
-            bwd = (fwd + 180.0) % 360.0
-            diff_fwd = abs((fwd - piece.orientation_deg + 180.0) % 360.0 - 180.0)
-            diff_bwd = abs((bwd - piece.orientation_deg + 180.0) % 360.0 - 180.0)
-            rotate_theta = fwd if diff_fwd <= diff_bwd else bwd
-        else:
-            rotate_theta = piece.orientation_deg
-
-        rot_angle_deg = abs(
-            (rotate_theta - piece.orientation_deg + 180.0) % 360.0 - 180.0
-        )
-        rot_duration_ms = 0
-        frames: List[Tuple[bytes, int]] = []
-        # Skip the rotate frame entirely when the heading is already close enough:
-        # it targets the point the robot is standing on, so a zero-distance
-        # frame commands 0 mm/s for the whole rotate duration before the real
-        # move even starts.
-        if rot_angle_deg > PLANNING.ROTATE_TOLERANCE_DEG:
-            rot_duration_ms = max(
-                1,
-                int(
-                    math.radians(rot_angle_deg)
-                    / SIMULATOR.ROTATION_ANGULAR_VEL_RAD_S
-                    * 1000
-                ),
-            )
-            frames.append(
-                (
-                    build_position_command(
-                        cmd.piece_id,
-                        piece.x_mm,
-                        piece.y_mm,
-                        rotate_theta,
-                        rot_duration_ms,
-                    ),
-                    cmd.piece_id,
-                )
-            )
-        frames.append(
-            (
-                build_position_command(
+        if pose is None:
+            piece = self._board.get_piece(cmd.piece_id)
+            if piece is None:
+                theta = cmd.target_theta if cmd.target_theta is not None else 0.0
+                frame = build_position_command(
                     cmd.piece_id,
                     cmd.target_x_mm,
                     cmd.target_y_mm,
-                    rotate_theta,
+                    theta,
                     cmd.duration_ms,
-                ),
-                cmd.piece_id,
-            )
-        )
-        return frames, rot_duration_ms + max(1, int(cmd.duration_ms))
+                )
+                return (
+                    [(frame, cmd.piece_id)],
+                    max(1, cmd.duration_ms),
+                    (cmd.target_x_mm, cmd.target_y_mm, theta),
+                )
+            pose = (piece.x_mm, piece.y_mm, piece.orientation_deg)
+
+        return encode_move_frames(cmd, pose)
 
     def _send_serial_move(self, cmd: MoveCommand) -> int:
         """Send a single move directly (used by the command looper).
 
         A lone move is at most two frames, well within the Server's command
         queue, so it is written straight away rather than through the throttle.
+        The live board is a valid origin here because nothing else is in flight.
         """
-        frames, est_ms = self._build_move_frames(cmd)
+        frames, est_ms, _end_pose = self._build_move_frames(cmd)
         for data, _pid in frames:
             self._handler.send(data)
         return est_ms
