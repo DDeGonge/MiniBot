@@ -65,6 +65,7 @@ void Robot::setTruePose(float x, float y, float theta, float confidence) {
 
   uint32_t now_us = micros();
   xSemaphoreTake(true_pose_mutex, portMAX_DELAY);
+  true_pose_update_count++;
 
   if (!true_pose_initialized) {
     true_x = x;
@@ -137,6 +138,37 @@ void Robot::updatePositionFromTruePose() {
   positionX = true_x;
   positionY = true_y;
   orientation = true_theta;
+}
+
+uint32_t Robot::getTruePoseUpdateCount() {
+  if (true_pose_mutex == NULL) {
+    return true_pose_update_count;
+  }
+
+  xSemaphoreTake(true_pose_mutex, portMAX_DELAY);
+  uint32_t count = true_pose_update_count;
+  xSemaphoreGive(true_pose_mutex);
+  return count;
+}
+
+bool Robot::waitNewTruePose(uint32_t since_update_count, uint32_t timeout_ms) {
+  uint32_t start_ms = millis();
+
+  while (true) {
+    if (getTruePoseUpdateCount() != since_update_count) {
+      // setTruePose() bumps the counter before it finishes writing the active
+      // pose, so take the mutex once to be sure the new pose has landed.
+      if (true_pose_mutex != NULL) {
+        xSemaphoreTake(true_pose_mutex, portMAX_DELAY);
+        xSemaphoreGive(true_pose_mutex);
+      }
+      return true;
+    }
+    if ((uint32_t)(millis() - start_ms) >= timeout_ms) {
+      return false;
+    }
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
 }
 
 void Robot::getPosition(float *x, float *y, float *orientation) {
@@ -380,40 +412,11 @@ static bool preciseWaitUntil(int64_t target_us) {
 // Main Motion Control
 // ============================================================================
 
-void Robot::setTargetPose(MotionCommand target) {
-  is_moving = true;
-  if (motor_test_active) {
-    ESP_LOGW(TAG, "Received motion command while motor test active. Stopping");
-    stopMotorTest();
-    return;
-  }
-
-  float target_x = target.target_position_x_mm;
-  float target_y = target.target_position_y_mm;
-  float target_theta = normalizeAngle(target.target_orientation_rad);
-  float move_duration_s = target.move_duration_ms / 1000.0f;
-
-  float current_x = positionX;
-  float current_y = positionY;
-  float current_theta = normalizeAngle(orientation);
-
-  // Calculate deltas
-  float dx = target_x - current_x;
-  float dy = target_y - current_y;
+// Classify the required move and execute it
+void Robot::executeMotionToTarget(float dx, float dy, float current_theta,
+                                  float angle_delta, float duration_s,
+                                  bool rotation_only) {
   float linear_distance = sqrt(dx * dx + dy * dy);
-  float angle_delta = normalizeAngle(target_theta - current_theta);
-
-  ESP_LOGD(TAG, "\n=== Motion Command ===");
-  ESP_LOGD(TAG, "From: (%.1f, %.1f, %.2f rad)", current_x, current_y,
-           current_theta);
-  ESP_LOGD(TAG, "To:   (%.1f, %.1f, %.2f rad)", target_x, target_y,
-           target_theta);
-  ESP_LOGD(TAG, "Delta: d=%.1f mm, a=%.2f rad, t=%.0f ms", linear_distance,
-           angle_delta, move_duration_s * 1000);
-
-  // Enable motors
-  left_wheel.enable();
-  right_wheel.enable();
 
   // Classify motion type
   MotionType motion_type = MotionType::NONE;
@@ -421,7 +424,12 @@ void Robot::setTargetPose(MotionCommand target) {
   bool position_match = (linear_distance < POSITION_TOLERANCE_MM);
   bool angle_match = (fabs(angle_delta) < ANGLE_TOLERANCE_RAD);
 
-  if (position_match && angle_match) {
+  if (rotation_only) {
+    // x,y target ignored: only the commanded heading matters
+    motion_type = angle_match ? MotionType::NONE : MotionType::ROTATION_ONLY;
+    ESP_LOGD(TAG, "Type: %s (rotate-only command)",
+             angle_match ? "NONE (already facing target)" : "ROTATION_ONLY");
+  } else if (position_match && angle_match) {
     // Already at target
     motion_type = MotionType::NONE;
     ESP_LOGD(TAG, "Type: NONE (already at target)");
@@ -452,15 +460,12 @@ void Robot::setTargetPose(MotionCommand target) {
     }
   }
 
-  // Execute motion
-  uint32_t start_time = millis();
-
   switch (motion_type) {
   case MotionType::NONE:
     break;
 
   case MotionType::ROTATION_ONLY:
-    executeRotation(angle_delta, move_duration_s);
+    executeRotation(angle_delta, duration_s);
     break;
 
   case MotionType::STRAIGHT_LINE: {
@@ -473,31 +478,136 @@ void Robot::setTargetPose(MotionCommand target) {
     float final_rotation = angle_delta;
     if (fabs(final_rotation) > ANGLE_TOLERANCE_RAD) {
       // Allocate 85% to straight, 15% to rotation
-      float straight_time = move_duration_s * 0.85f;
-      float rotate_time = move_duration_s * 0.15f;
+      float straight_time = duration_s * 0.85f;
+      float rotate_time = duration_s * 0.15f;
       executeStraightLine(signed_distance, straight_time);
       executeRotation(final_rotation, rotate_time);
     } else {
-      executeStraightLine(signed_distance, move_duration_s);
+      executeStraightLine(signed_distance, duration_s);
     }
     break;
   }
 
   case MotionType::ROTATE_THEN_STRAIGHT: {
-    // Arc motion disabled: rotate to face the target position, then drive
-    // straight to it (in reverse when that needs less turning overall) and
-    // rotate to the commanded heading.
-    executeRotateThenStraight(dx, dy, current_theta, move_duration_s,
-                              angle_delta);
+    // Rotate to face the target position, then drive straight to it
+    // Then rotate in place to match target angle
+    executeRotateThenStraight(dx, dy, current_theta, duration_s, angle_delta);
     break;
   }
 
   case MotionType::ARC_THEN_ROTATE: {
     // Execute arc from current orientation to target position
     // Then rotate in place to match target angle
-    executeArcToPosition(dx, dy, current_theta, move_duration_s, angle_delta);
+    executeArcToPosition(dx, dy, current_theta, duration_s, angle_delta);
     break;
   }
+  }
+}
+
+void Robot::setTargetPose(MotionCommand target) {
+  is_moving = true;
+  if (motor_test_active) {
+    ESP_LOGW(TAG, "Received motion command while motor test active. Stopping");
+    stopMotorTest();
+    return;
+  }
+
+  bool rotate_only = target.rotate_only;
+  bool correct_position = target.correct_position;
+
+  float target_theta = normalizeAngle(target.target_orientation_rad);
+  float move_duration_s = target.move_duration_ms / 1000.0f;
+
+  // If rotate only, anchor to current x,y position
+  float target_x = rotate_only ? positionX : target.target_position_x_mm;
+  float target_y = rotate_only ? positionY : target.target_position_y_mm;
+
+  float current_x = positionX;
+  float current_y = positionY;
+  float current_theta = normalizeAngle(orientation);
+
+  // Calculate deltas
+  float dx = target_x - current_x;
+  float dy = target_y - current_y;
+  float linear_distance = sqrt(dx * dx + dy * dy);
+  float angle_delta = normalizeAngle(target_theta - current_theta);
+
+  ESP_LOGD(TAG, "\n=== Motion Command ===");
+  ESP_LOGD(TAG, "From: (%.1f, %.1f, %.2f rad)", current_x, current_y,
+           current_theta);
+  ESP_LOGD(TAG, "To:   (%.1f, %.1f, %.2f rad)", target_x, target_y,
+           target_theta);
+  ESP_LOGD(TAG, "Delta: d=%.1f mm, a=%.2f rad, t=%.0f ms", linear_distance,
+           angle_delta, move_duration_s * 1000);
+  ESP_LOGD(TAG, "Flags: rotate_only=%s correct_position=%s",
+           rotate_only ? "YES" : "NO", correct_position ? "YES" : "NO");
+
+  // Commit the commanded pose to the active pose (dead reckoning). Rotate-only
+  // commands must not overwrite the sensed x/y with the ignored fields.
+  auto commitCommandedPose = [&]() {
+    if (!rotate_only) {
+      positionX = target_x;
+      positionY = target_y;
+    }
+    orientation = target_theta;
+  };
+
+  // Enable motors
+  left_wheel.enable();
+  right_wheel.enable();
+
+  // Execute motion
+  uint32_t start_time = millis();
+
+  executeMotionToTarget(dx, dy, current_theta, angle_delta, move_duration_s,
+                        rotate_only);
+  commitCommandedPose();
+
+  // Corrective moves: wait for a fresh sensed pose, then drive back into
+  // tolerance of the target. setTruePose() drops updates while is_moving, so
+  // driving must be off while waiting. correction_pending holds off the
+  // completion ack until the whole sequence is done.
+  if (correct_position) {
+    correction_pending = true;
+
+    for (uint8_t cycle = 1; cycle <= MAX_POSITION_CORRECTION_CYCLES; cycle++) {
+      is_moving = false;
+      uint32_t pose_count = getTruePoseUpdateCount();
+      if (!waitNewTruePose(pose_count, CORRECTION_POSE_WAIT_TIMEOUT_MS)) {
+        ESP_LOGW(TAG, "Correction %u aborted: no new sensed pose in %u ms",
+                 (unsigned)cycle, (unsigned)CORRECTION_POSE_WAIT_TIMEOUT_MS);
+        break;
+      }
+
+      // setTruePose() re-anchored the active pose to the sensed pose
+      current_x = positionX;
+      current_y = positionY;
+      current_theta = normalizeAngle(orientation);
+      dx = target_x - current_x;
+      dy = target_y - current_y;
+      linear_distance = sqrt(dx * dx + dy * dy);
+      angle_delta = normalizeAngle(target_theta - current_theta);
+
+      bool in_tolerance = (fabs(angle_delta) < ANGLE_TOLERANCE_RAD) &&
+                          (rotate_only ||
+                           linear_distance < POSITION_TOLERANCE_MM);
+      if (in_tolerance) {
+        ESP_LOGD(TAG, "Correction %u: already within tolerance",
+                 (unsigned)cycle);
+        break;
+      }
+
+      ESP_LOGD(TAG, "Correction %u/%u: d=%.1f mm, a=%.2f rad",
+               (unsigned)cycle, (unsigned)MAX_POSITION_CORRECTION_CYCLES,
+               linear_distance, angle_delta);
+
+      is_moving = true;
+      executeMotionToTarget(dx, dy, current_theta, angle_delta,
+                            move_duration_s, rotate_only);
+      commitCommandedPose();
+    }
+
+    correction_pending = false;
   }
 
   // maybe temporary, wait 5ms to allow motors to stabilize before disabling
@@ -505,11 +615,6 @@ void Robot::setTargetPose(MotionCommand target) {
 
   uint32_t elapsed = millis() - start_time;
   ESP_LOGD(TAG, "Motion complete in %lu ms", elapsed);
-
-  // Update position
-  positionX = target_x;
-  positionY = target_y;
-  orientation = target_theta;
 
   left_wheel.disable();
   right_wheel.disable();

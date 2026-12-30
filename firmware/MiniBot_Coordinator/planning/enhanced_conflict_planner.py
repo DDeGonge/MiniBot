@@ -762,7 +762,14 @@ class EnhancedConflictPlanner(BasePlanner):
                     wpos_snap[seq] = snap
                     seq += 1
 
-        return self._chain_merge(commands, wstarts, wpos_snap)
+        merged = self._chain_merge(commands, wstarts, wpos_snap)
+        # Wire flags: pure rotations carry rotate_only, and only the last move
+        # each piece makes asks the firmware to re-sense and correct.  Both
+        # marks run after chain-merge so a fused chain is measured as the single
+        # command the robot actually executes.
+        BasePlanner.mark_rotate_only_moves(merged, piece_positions)
+        BasePlanner.mark_final_moves(merged)
+        return merged
 
     # -- Target assignment optimisation ----------------------------------------
 
@@ -2063,6 +2070,11 @@ class EnhancedConflictPlanner(BasePlanner):
                         sequence_num=merged.sequence_num,
                         uci_move=merged.uci_move or nxt_cmd.uci_move,
                         planner_debug=(merged.planner_debug or "") + "+chain",
+                        rotateOnly=merged.rotateOnly or nxt_cmd.rotateOnly,
+                        correctAfterMove=(
+                            merged.correctAfterMove
+                            or nxt_cmd.correctAfterMove
+                        ),
                     )
                     cur_seq = nxt
 

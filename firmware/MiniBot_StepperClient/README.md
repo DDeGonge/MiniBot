@@ -33,7 +33,7 @@ wrapped in `MotionQueue` and `MotorTestQueue` helper modules.
 |--------|--------|---------|
 | `Robot` | `robot.h` | Central state: position, orientation, true pose estimate, battery voltage; shared across all tasks |
 | `StepperDriver` | `stepper.h` | One wheel: step/dir GPIO, direction, RMT channel, microstepping mode |
-| `MotionCommand` | `messages_ipc.h` | IPC struct passed through `MotionQueue`: target x/y/theta + duration |
+| `MotionCommand` | `messages_ipc.h` | IPC struct passed through `MotionQueue`: target x/y/theta + duration + rotate-only / post-move position-correction flags |
 | `MotorTestRequest` | `messages_ipc.h` | IPC struct passed through `MotorTestQueue`: left/right wheel velocities |
 | `EmagFrameData` | `position_estimator.h` | One complete localization frame: magnetometer samples per electromagnet slot + background |
 | `CalculatedPosition` | `position_estimator.h` | Trilateration result: x, y, orientation, confidence score |

@@ -820,7 +820,10 @@ class MainWindow(QMainWindow):
     def _parse_mov_bytes(data: bytes) -> Optional[MoveCommand]:
         """Parse a position command byte string back into a MoveCommand for the simulator.
 
-        Format: >1,{id},{x_mm},{y_mm},{theta_rad},{duration_ms}\\n
+        Format: >1,{id},{x_mm},{y_mm},{theta_rad},{duration_ms}[,{rotate_only},{correct_position}]
+
+        The two trailing flags are optional: a 6-part line (the pre-flag
+        form) still parses, with both flags False.
         Returns None if the data is not a valid position command.
         """
         from config import COMM
@@ -830,7 +833,7 @@ class MainWindow(QMainWindow):
             if not line.startswith(COMM.MSG_PREFIX):
                 return None
             parts = line[len(COMM.MSG_PREFIX) :].split(COMM.DELIMITER)
-            if int(parts[0]) != COMM.CMD_POSITION or len(parts) != 6:
+            if int(parts[0]) != COMM.CMD_POSITION or len(parts) not in (6, 8):
                 return None
             return MoveCommand(
                 piece_id=int(parts[1], 16),
@@ -838,6 +841,8 @@ class MainWindow(QMainWindow):
                 target_y_mm=float(parts[3]),
                 target_theta=math.degrees(float(parts[4])),
                 duration_ms=int(parts[5]),
+                rotateOnly=parts[6] == "1",
+                correctAfterMove=parts[7] == "1",
             )
         except (ValueError, IndexError, UnicodeDecodeError):
             return None
@@ -954,6 +959,8 @@ class MainWindow(QMainWindow):
                     cmd.target_y_mm,
                     theta,
                     cmd.duration_ms,
+                    rotate_only=cmd.rotateOnly,
+                    correct_position=cmd.correctAfterMove,
                 )
                 return (
                     [(frame, cmd.piece_id)],

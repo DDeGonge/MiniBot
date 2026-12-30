@@ -432,6 +432,8 @@ void espNowTask(void *parameter) {
           posCmd.target_y_mm = cmd->y;
           posCmd.target_a_rad = cmd->angle;
           posCmd.move_duration_ms = cmd->duration;
+          posCmd.rotate_only = cmd->rotateOnly;
+          posCmd.correct_position = cmd->correctAfterMove;
 
           DEBUG_PRINTF("Sending position command to robot 0x%02X: (%.2f, %.2f) "
                        "%.2frad %.2fms\n",

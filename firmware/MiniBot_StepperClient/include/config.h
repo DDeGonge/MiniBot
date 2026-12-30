@@ -98,6 +98,9 @@
 #define POSITION_TOLERANCE_MM 2.0f // Position error tolerance
 #define ANGLE_TOLERANCE_RAD 0.1f   // ~6 degrees angle tolerance
 #define MIN_ARC_RADIUS_MM 5.0f     // Minimum arc radius before fallback
+#define MAX_POSITION_CORRECTION_CYCLES 2 // Max corrective moves per command
+#define CORRECTION_POSE_WAIT_TIMEOUT_MS 1500 // Wait for fresh sensed pose
+
 // Arc motion (curving one wheel faster than the other) is temporarily
 // disabled. Commands that would need an arc instead rotate in place to face
 // the target position and then drive straight to it. Uncomment to re-enable.

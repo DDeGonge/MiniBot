@@ -54,6 +54,7 @@ private:
   float true_theta;
   bool true_pose_initialized = false;
   uint32_t true_pose_last_update_us = 0;
+  uint32_t true_pose_update_count = 0;
   SemaphoreHandle_t true_pose_mutex = NULL;
 
   float battery_voltage;
@@ -62,6 +63,10 @@ private:
 
   // Motion state tracking
   bool is_moving;
+
+  // Position correction sequence state. Written by the kinematics task, read
+  // by the ESP-NOW task to hold off the completion ack between moves.
+  volatile bool correction_pending = false;
 
   // Motor test state tracking
   bool motor_test_active = false;
@@ -125,6 +130,12 @@ public:
    * with the latest position estimate (e.g., after motion completion)
    */
   void updatePositionFromTruePose();
+
+  /**
+   * Check if a position correction sequence is still running
+   * @return true while corrective moves may still follow
+   */
+  bool isCorrectionPending() const { return correction_pending; }
 
   /**
    * Get current robot position
@@ -253,6 +264,18 @@ private:
                             float target_time_s, float final_angle_delta);
   void executeRotateThenStraight(float dx, float dy, float current_theta,
                                  float target_time_s, float final_angle_delta);
+
+  // Classify and execute the move to a target pose. Shared by the primary
+  // commanded move and by corrective moves.
+  void executeMotionToTarget(float dx, float dy, float current_theta,
+                             float angle_delta, float duration_s,
+                             bool rotation_only);
+
+  // Number of sensed poses applied by setTruePose()
+  uint32_t getTruePoseUpdateCount();
+
+  // Block until a new sensed pose arrives; false on timeout
+  bool waitNewTruePose(uint32_t since_update_count, uint32_t timeout_ms);
 
   // Helper to integrate wheel distance from motion profile
   float integrateDistance(const WheelMotion &m, float t);

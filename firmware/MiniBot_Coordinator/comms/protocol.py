@@ -6,7 +6,7 @@ All messages are prefixed with '>'.
 
 Host → ESP32 commands:
     >0,{id:02X},{mode},{duty1},{duty2}                       Motor test
-    >1,{id:02X},{x_mm},{y_mm},{theta_rad},{duration_ms}      Position command
+    >1,{id:02X},{x_mm},{y_mm},{theta_rad},{duration_ms},{rotate_only:0|1},{correct_position:0|1}   Position command
     >2,{id:02X}                                              Position request
     >5,{id:02X}                                              Mag field request
     >7                                                   Sync broadcast
@@ -139,10 +139,23 @@ def build_position_command(
     y_mm: float,
     theta_deg: float,
     duration_ms: int,
+    rotate_only: bool = False,
+    correct_position: bool = False,
 ) -> bytes:
     """Build a position command (cmd_id=1).
 
-    Format: ``>1,{id:02X},{x_mm:.2f},{y_mm:.2f},{theta_rad:.4f},{duration_ms}\\n``
+    Format: ``>1,{id:02X},{x_mm:.2f},{y_mm:.2f},{theta_rad:.4f},{duration_ms},{rotate_only:0|1},{correct_position:0|1}\\n``
+
+    Args:
+        rotate_only: True = the firmware ignores x/y and turns in place to
+                     theta, anchored to the pose the robot actually stands on.
+        correct_position:
+                     True = the firmware waits for a fresh sensed pose after
+                     the move and drives back into tolerance of the target.
+                     Only the last command of a piece's route should set it.
+
+    Both flags are sent as ``1``/``0``.  The Server defaults them to 0 when the
+    trailing fields are absent, so a 5-field frame still parses.
     """
     theta_rad = math.radians(theta_deg if theta_deg is not None else 0.0)
     line = (
@@ -152,6 +165,8 @@ def build_position_command(
         f"{COMM.DELIMITER}{y_mm:.2f}"
         f"{COMM.DELIMITER}{theta_rad:.4f}"
         f"{COMM.DELIMITER}{_fmt_duration(duration_ms)}"
+        f"{COMM.DELIMITER}{1 if rotate_only else 0}"
+        f"{COMM.DELIMITER}{1 if correct_position else 0}"
         f"{COMM.TERMINATOR}"
     )
     return line.encode(COMM.ENCODING)

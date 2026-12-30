@@ -655,6 +655,10 @@ class PathPlanningTab(QWidget):
             offset = max(c.sequence_num for c in self._move_queue) + 1
             BasePlanner.offset_sequence_numbers(commands, offset)
         self._move_queue.extend(commands)
+        # The queue can hold several plans.  Each planner marks the last move
+        # of its own plan, so re-marking the whole queue keeps exactly one
+        # corrected command per piece — the true end of that piece's route.
+        BasePlanner.mark_final_moves(self._move_queue)
         for cmd in commands:
             label = (
                 f"[seq {cmd.sequence_num:02d}] "
@@ -662,6 +666,10 @@ class PathPlanningTab(QWidget):
                 f" → ({cmd.target_x_mm:.0f}, {cmd.target_y_mm:.0f}) mm"
                 f"  {cmd.duration_ms} ms"
             )
+            if cmd.rotateOnly:
+                label += "  [rotate-only]"
+            if cmd.correctAfterMove:
+                label += "  [correct]"
             if cmd.planner_debug:
                 label += f"  | {cmd.planner_debug}"
             self._queue_list.addItem(QListWidgetItem(label))

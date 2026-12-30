@@ -40,7 +40,15 @@ class MoveCommand:
                        speed command.
         sequence_num:  Planner-assigned ordering. Lower numbers move first.
         uci_move:      Optional algebraic notation for chess engine logging.
-        planner_debug: Optional planner debug note for queue/log visibility.
+        planner_debug:  Optional planner debug note for queue/log visibility.
+        rotateOnly:     True = the command turns the robot in place. It goes out
+                        on the wire as the firmware's rotate_only flag, which
+                        makes the bot ignore x/y and anchor the turn to the
+                        point it actually stands on.
+        correctAfterMove:
+                        True = the firmware runs its position-correction loop
+                        after this move (wait for a fresh sensed pose, then
+                        drive back into tolerance).
     """
 
     piece_id: int
@@ -51,6 +59,8 @@ class MoveCommand:
     sequence_num: int = 0
     uci_move: Optional[str] = None
     planner_debug: Optional[str] = None
+    rotateOnly: bool = False
+    correctAfterMove: bool = False
 
     def distance_mm(self, from_x: float, from_y: float) -> float:
         """Euclidean distance from a given origin to this command's target."""
@@ -176,6 +186,58 @@ class BasePlanner(ABC):
             dist = math.hypot(cmd.target_x_mm - start[0], cmd.target_y_mm - start[1])
             cmd.duration_ms = BasePlanner.duration_for_distance(dist)
             cursor[cmd.piece_id] = (cmd.target_x_mm, cmd.target_y_mm)
+
+    @staticmethod
+    def mark_rotate_only_moves(
+        commands: List[MoveCommand],
+        start_positions: Dict[int, Tuple[float, float]],
+    ) -> None:
+        """Flag every command that turns a robot in place instead of driving it.
+
+        Args:
+            commands:          Ordered planner output for one dispatch.
+            start_positions:   piece_id → (x_mm, y_mm) at plan time.
+        """
+        cursor: Dict[int, Tuple[float, float]] = dict(start_positions or {})
+        eps = float(PLANNING.ROTATE_ONLY_EPS_MM)
+        for cmd in sorted(commands, key=lambda c: (c.sequence_num, c.piece_id)):
+            start = cursor.get(cmd.piece_id)
+            if start is None:
+                # Unknown origin: assume the piece is already where it is going,
+                # which makes the command a rotation rather than a bogus drive.
+                start = (cmd.target_x_mm, cmd.target_y_mm)
+            cmd.rotateOnly = (
+                math.hypot(cmd.target_x_mm - start[0], cmd.target_y_mm - start[1])
+                <= eps
+            )
+            cursor[cmd.piece_id] = (cmd.target_x_mm, cmd.target_y_mm)
+
+    @staticmethod
+    def mark_final_moves(commands: List[MoveCommand]) -> None:
+        """Set ``correctAfterMove`` on the last command each piece makes.
+
+        The firmware's correction loop waits for a fresh sensed pose and then
+        drives the robot back into tolerance of the target — a pose round-trip
+        that is only worth paying once the piece has finished its route.  Marking
+        mid-plan segments would serialise every wave behind a sensing cycle.
+
+        Every command is cleared first, so re-running this on a longer list
+        (e.g. a queue holding several plans) moves the mark to the true final
+        command of each piece instead of leaving one per plan.
+
+        Args:
+            commands:  Ordered command list for one dispatch (or a whole queue).
+        """
+        for cmd in commands:
+            cmd.correctAfterMove = False
+
+        last_of: Dict[int, MoveCommand] = {}
+        for cmd in sorted(commands, key=lambda c: (c.sequence_num, c.piece_id)):
+            last_of[cmd.piece_id] = cmd
+
+        for cmd in last_of.values():
+            cmd.correctAfterMove = True
+
 
     @staticmethod
     def group_by_sequence(commands: List[MoveCommand]) -> List[List[MoveCommand]]:

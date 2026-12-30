@@ -282,7 +282,14 @@ static void esp_now_message_handler(const uint8_t *mac_addr,
 
     PositionCommand *cmd = (PositionCommand *)data;
     MotionCommand motion_cmd = {cmd->target_x_mm, cmd->target_y_mm,
-                                cmd->target_a_rad, cmd->move_duration_ms};
+                                cmd->target_a_rad, cmd->move_duration_ms,
+                                cmd->rotate_only, cmd->correct_position};
+
+    ESP_LOGD(TAG, "Position command: (%.1f, %.1f, %.2f rad) %.0f ms, "
+             "rotate_only=%s correct_position=%s",
+             cmd->target_x_mm, cmd->target_y_mm, cmd->target_a_rad,
+             cmd->move_duration_ms, cmd->rotate_only ? "YES" : "NO",
+             cmd->correct_position ? "YES" : "NO");
 
     if (MotionQueue_Enqueue(comm_queue, &motion_cmd)) {
       has_pending_completion_ack = true;
@@ -480,7 +487,9 @@ void EspNowCommunicator_Task(void *pvParameters) {
   g_robot_ptr = robot;
 
   while (1) {
-    if (has_pending_completion_ack && !g_robot_ptr->isMoving()) {
+    // Hold the completion ack until any corrective move sequence is finished
+    if (has_pending_completion_ack && !g_robot_ptr->isMoving() &&
+        !g_robot_ptr->isCorrectionPending()) {
       send_completion_ack_if_pending();
     }
 

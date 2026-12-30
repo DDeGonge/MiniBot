@@ -114,7 +114,12 @@ static void processLine(char *line) {
 
   // --------------------------------------------------------
   // 1: MSG_TYPE_POSITION_COMMAND
-  // Format: >1,<id>,<x_mm>,<y_mm>,<a_rad>,<dur_ms>
+  // Format: >1,<id>,<x_mm>,<y_mm>,<a_rad>,<dur_ms>[,<rotate_only>,<correct_position>]
+  //   rotate_only:      1 = x/y ignored, turn in place on the spot the robot
+  //                       is standing on.
+  //   correct_position: 1 = after the move, wait for a fresh sensed pose and
+  //                       drive back into tolerance.
+  //   Both flags are optional; absent means 0.
   // --------------------------------------------------------
   case MSG_TYPE_POSITION_COMMAND: {
     char *idStr = strtok(NULL, ",\r\n");
@@ -122,6 +127,8 @@ static void processLine(char *line) {
     char *yStr = strtok(NULL, ",\r\n");
     char *aStr = strtok(NULL, ",\r\n");
     char *dStr = strtok(NULL, ",\r\n");
+    char *rotStr = strtok(NULL, ",\r\n");
+    char *corStr = strtok(NULL, ",\r\n");
     if (!idStr || !xStr || !yStr || !aStr || !dStr) {
       Serial.println(">ERR,CMD: need id,x,y,angle,dur");
       return;
@@ -135,6 +142,9 @@ static void processLine(char *line) {
     cmd.y = atof(yStr);
     cmd.angle = atof(aStr);
     cmd.duration = atof(dStr);
+    cmd.rotateOnly = (rotStr != NULL && rotStr[0] != '\0' && atoi(rotStr) != 0);
+    cmd.correctAfterMove =
+        (corStr != NULL && corStr[0] != '\0' && atoi(corStr) != 0);
     if (xQueueSend(commandQueue, &msg, 0) != pdPASS) {
       Serial.println(">ERR,queue full");
     }

@@ -15,7 +15,14 @@ all — it was a real drive home.
 Guarantees pinned here:
 
   * a rotate frame never moves the robot: its target is the pose the robot
-    is standing on;
+    is standing on, and it carries the wire's rotate_only flag so the
+    firmware anchors the turn to the robot's real pose even when the cursor
+    has drifted;
+  * a command that does not translate is sent as a rotate-only frame
+    (MoveCommand.rotateOnly, stamped by BasePlanner.mark_rotate_only_moves);
+  * only the last command each piece makes carries correctAfterMove
+    (BasePlanner.mark_final_moves), so the firmware's sense-and-correct
+    loop runs once per route instead of once per wave;
   * the pose cursor advances between waves, so each wave starts from the
     previous wave's target and never back to the plan-time start;
   * encoding a wave never mutates the caller's pre-wave snapshot;
@@ -30,6 +37,7 @@ from __future__ import annotations
 import math
 import os
 import sys
+from typing import Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -39,18 +47,26 @@ from planning.base_planner import BasePlanner, MoveCommand, load_planner
 
 
 def decode_frame(data: bytes):
-    """Decode a position frame back into (pid, x, y, theta_deg, duration_ms)."""
+    """Decode a position frame back into
+    (pid, x, y, theta_deg, duration_ms, rotate_only, correct_position)."""
     line = data.decode(COMM.ENCODING).strip()
     assert line.startswith(">1,"), f"not a position frame: {line!r}"
     parts = line[len(">1,"):].split(",")
-    assert len(parts) == 5, f"bad frame arity: {line!r}"
+    assert len(parts) == 7, f"bad frame arity: {line!r}"
     return (
         int(parts[0], 16),
         float(parts[1]),
         float(parts[2]),
         math.degrees(float(parts[3])),
         int(parts[4]),
+        parts[5] == "1",
+        parts[6] == "1",
     )
+
+
+def frame_flags(data: bytes) -> Tuple[bool, bool]:
+    """The rotate_only / correct_position flags carried by one frame."""
+    return decode_frame(data)[5], decode_frame(data)[6]
 
 
 def non_drive_displacement(frames, origin_x: float, origin_y: float) -> float:
@@ -61,7 +77,7 @@ def non_drive_displacement(frames, origin_x: float, origin_y: float) -> float:
     """
     worst = 0.0
     for data, _pid in frames[:-1]:
-        _pid, x, y, _theta, _dur = decode_frame(data)
+        _pid, x, y, _theta, _dur, _rot, _cor = decode_frame(data)
         worst = max(worst, math.hypot(x - origin_x, y - origin_y))
     # Frames carry two decimals; anything under half a hundredth of a
     # millimetre is rounding, not a drive.
@@ -84,17 +100,21 @@ def test_rotate_frame_never_moves_the_robot():
 
     assert len(frames) == 2, "expected a rotate frame plus a drive frame"
 
-    pid, x, y, theta, dur = decode_frame(frames[0][0])
+    pid, x, y, theta, dur, rot_only, correct = decode_frame(frames[0][0])
     assert pid == 0x01
     assert math.hypot(x - 100.0, y - 100.0) < 1e-6, (
         f"rotate frame drives the robot to ({x}, {y}) instead of turning "
         f"in place at (100, 100)"
     )
     assert dur >= 1
+    assert rot_only, "a rotate frame must carry the wire's rotate_only flag"
+    assert not correct, "a mid-route rotate frame must not correct its pose"
 
-    pid, x, y, theta, dur = decode_frame(frames[1][0])
+    pid, x, y, theta, dur, rot_only, correct = decode_frame(frames[1][0])
     assert math.hypot(x - 200.0, y - 100.0) < 1e-6
     assert dur == 1000
+    assert not rot_only, "the drive frame must not be flagged rotate-only"
+    assert not correct, "correctAfterMove was never set on this command"
 
     # The cursor must carry the robot forward, including its new heading.
     assert end_pose[0] == 200.0 and end_pose[1] == 100.0
@@ -175,15 +195,18 @@ def test_wave_does_not_mutate_the_caller_snapshot():
 
 
 def test_unknown_piece_falls_back_to_a_zero_length_origin():
-    # A piece missing from the cursor must not be sent on a bogus drive.
+    # A piece missing from the cursor must not be sent on a bogus drive.  The
+    # fallback origin is the command's own target, so the segment is zero-length
+    # and the encoder treats it as a rotation: with no heading to turn to,
+    # nothing is sent at all.
     frames, est_ms, next_poses = build_wave_frames(
         [MoveCommand(piece_id=0x07, target_x_mm=150.0, target_y_mm=150.0,
                     duration_ms=1000, sequence_num=0)],
         {},
     )
-    assert len(frames) == 1
-    _pid, x, y, _theta, _dur = decode_frame(frames[0][0])
-    assert math.hypot(x - 150.0, y - 150.0) < 1e-6
+    assert frames == [], f"unknown piece was sent {len(frames)} frame(s)"
+    assert est_ms == 0
+    assert next_poses[0x07][:2] == (150.0, 150.0)
 
 
 def test_bad_command_is_skipped_without_stranding_the_wave():
@@ -269,7 +292,7 @@ def _rotate_frame_offenders(advance_cursor: bool):
             # Every frame but the last is a rotate frame and must be zero-length
             # from where the robot actually stands.
             for data, _pid in frames[:-1]:
-                _fpid, x, y, _th, _dur = decode_frame(data)
+                _fpid, x, y, _th, _dur, _rot, _cor = decode_frame(data)
                 # Frames carry two decimals, so allow half a hundredth of a
                 # millimetre of rounding.
                 if math.hypot(x - true_x, y - true_y) > 0.01:
@@ -309,6 +332,136 @@ def test_offender_detector_catches_a_stale_origin():
     # A real stale-origin bug sends the robot most of the way back to where
     # it started; anything near rounding scale would prove nothing.
     assert worst > 10.0, f"worst stale displacement only {worst:.2f} mm"
+
+
+# ---------------------------------------------------------------------------
+# The wire flags: rotate_only and correct_position
+# ---------------------------------------------------------------------------
+
+
+def test_planner_marks_non_translating_moves_rotate_only():
+    # Every UI plan commands its bystanders to stay where they are.  Those
+    # commands must go out as explicit rotate-only frames so the firmware
+    # turns in place on the spot the robot actually stands on instead of
+    # driving it back to the commanded point.
+    positions = {0x01: (100.0, 100.0), 0x02: (200.0, 100.0)}
+    targets = {0x01: (100.0, 100.0), 0x02: (300.0, 100.0)}
+    commands = load_planner("Direct (debug only)").plan_moves(positions, targets)
+    by_pid = {c.piece_id: c for c in commands}
+
+    assert by_pid[0x01].rotateOnly, "a stay-put command is not flagged"
+    assert not by_pid[0x02].rotateOnly, "a real drive is flagged rotate-only"
+    # One command per piece, so each one is also its final move.
+    assert all(c.correctAfterMove for c in commands)
+
+
+def test_zero_length_command_is_encoded_as_one_rotate_frame():
+    cmd = MoveCommand(
+        piece_id=0x02,
+        target_x_mm=100.0,
+        target_y_mm=100.0,
+        target_theta=90.0,
+        duration_ms=1000,
+        sequence_num=0,
+    )
+    BasePlanner.mark_rotate_only_moves([cmd], {0x02: (100.0, 100.0)})
+    assert cmd.rotateOnly
+
+    frames, est_ms, end_pose = build_move_frames(cmd, (100.0, 100.0, 0.0))
+    assert len(frames) == 1, "expected a single rotate frame"
+    _pid, _x, _y, theta, _dur, rot_only, _cor = decode_frame(frames[0][0])
+    assert rot_only, "rotate-only command lost its flag"
+    # The wire carries theta in radians with four decimals, so allow the
+    # rounding that implies (~0.006°).
+    assert abs(theta - 90.0) < 1e-3, f"decoded heading is {theta}"
+    # The cursor keeps the robot on its spot with the new heading.
+    assert end_pose == (100.0, 100.0, 90.0)
+
+
+def test_rotate_only_frame_survives_a_stale_cursor():
+    # The cursor is a full board away from where the robot actually stands.
+    # A rotate-only command must still be a turn in place: the firmware
+    # ignores x/y when rotate_only is set, so no drive back is possible.
+    cmd = MoveCommand(
+        piece_id=0x01,
+        target_x_mm=0.0,
+        target_y_mm=0.0,
+        target_theta=90.0,
+        duration_ms=1000,
+        rotateOnly=True,
+    )
+    frames, _est_ms, end_pose = build_move_frames(cmd, (300.0, 300.0, 0.0))
+    assert len(frames) == 1
+    _pid, _x, _y, theta, _dur, rot_only, _cor = decode_frame(frames[0][0])
+    assert rot_only, "rotate-only command lost its flag"
+    assert abs(theta - 90.0) < 1e-3, f"decoded heading is {theta}"
+    assert end_pose[:2] == (300.0, 300.0), "cursor must not teleport the robot"
+
+
+def test_only_the_final_move_of_each_piece_corrects():
+    # The firmware's correction loop waits for a fresh sensed pose and then
+    # drives back into tolerance.  Paying that cost after every wave would
+    # serialise the plan behind a sensing cycle, so exactly one command per
+    # piece — the last one it makes — may carry the flag.
+    positions, commands = _four_pawns_home_plan()
+    for pid in positions:
+        mine = [c for c in commands if c.piece_id == pid]
+        assert mine, f"0x{pid:02X} makes no moves"
+        flagged = [c for c in mine if c.correctAfterMove]
+        assert len(flagged) == 1, (
+            f"0x{pid:02X}: {len(flagged)} of {len(mine)} moves correct"
+        )
+        assert flagged[0].sequence_num == max(c.sequence_num for c in mine), (
+            f"0x{pid:02X}: correction is not on the final move"
+        )
+
+
+def test_remarking_a_queue_moves_the_correction_to_the_true_last_move():
+    # Plans are appended to a queue that already holds one.  Re-marking the
+    # whole queue must leave exactly one corrected command per piece, at the
+    # end of that piece's whole route rather than at the end of each plan.
+    plan_a = [
+        MoveCommand(piece_id=0x01, target_x_mm=100.0, target_y_mm=0.0,
+                    sequence_num=0),
+        MoveCommand(piece_id=0x01, target_x_mm=200.0, target_y_mm=0.0,
+                    sequence_num=1),
+    ]
+    plan_b = [
+        MoveCommand(piece_id=0x01, target_x_mm=300.0, target_y_mm=0.0,
+                    sequence_num=2),
+    ]
+    BasePlanner.mark_final_moves(plan_a)
+    queue = plan_a + plan_b
+    BasePlanner.mark_final_moves(queue)
+
+    flagged = [c for c in queue if c.correctAfterMove]
+    assert len(flagged) == 1, f"{len(flagged)} commands ask for correction"
+    assert flagged[0] is plan_b[0]
+
+
+def test_encoded_frames_honour_the_command_flags():
+    # Whatever the planner decided, the last frame of a command must carry
+    # exactly that command's correctAfterMove flag, and no other frame of
+    # that command may carry it.
+    positions, commands = _four_pawns_home_plan()
+    poses = {pid: (x, y, 90.0) for pid, (x, y) in positions.items()}
+    for wave in BasePlanner.group_by_sequence(commands):
+        for cmd in wave:
+            cmd_frames, _est_ms, _end = build_move_frames(
+                cmd, poses[cmd.piece_id]
+            )
+            if not cmd_frames:
+                continue
+            for idx, (data, _pid) in enumerate(cmd_frames):
+                _rot, cor = frame_flags(data)
+                is_last = idx == len(cmd_frames) - 1
+                assert cor == (is_last and cmd.correctAfterMove), (
+                    f"seq{cmd.sequence_num} 0x{cmd.piece_id:02X} frame "
+                    f"{idx}/{len(cmd_frames) - 1}: correct_position={cor}, "
+                    f"expected {is_last and cmd.correctAfterMove}"
+                )
+        frames, _est_ms, next_poses = build_wave_frames(wave, poses)
+        poses.update(next_poses)
 
 
 # ---------------------------------------------------------------------------
@@ -362,6 +515,12 @@ if __name__ == "__main__":
         test_home_plan_actually_needs_several_waves,
         test_planned_frames_never_send_a_robot_back_to_start,
         test_offender_detector_catches_a_stale_origin,
+        test_planner_marks_non_translating_moves_rotate_only,
+        test_zero_length_command_is_encoded_as_one_rotate_frame,
+        test_rotate_only_frame_survives_a_stale_cursor,
+        test_only_the_final_move_of_each_piece_corrects,
+        test_remarking_a_queue_moves_the_correction_to_the_true_last_move,
+        test_encoded_frames_honour_the_command_flags,
         test_queued_plans_do_not_merge_waves,
         test_offset_of_zero_is_a_noop,
     ]

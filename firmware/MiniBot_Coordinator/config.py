@@ -370,6 +370,12 @@ class PLANNING:
     # Emitting a rotate frame for a ~0° turn sends a zero-distance command,
     # which asks the firmware to drive at 0 mm/s for the whole rotate duration.
     ROTATE_TOLERANCE_DEG = 1.0
+    # Displacement small enough that a command is a turn in place rather than a
+    # drive.  Mirrors the wire's rotate_only flag: when set the firmware ignores
+    # x/y and anchors the rotation to where the robot actually stands, so a
+    # stale pose cursor can never turn a rotation into a drive back to an old
+    # point.  Planners and the frame encoder must agree on this threshold.
+    ROTATE_ONLY_EPS_MM = 1.0
     CONFLICT_DEBUG_LOGGING = True
     CONFLICT_ENABLE_UNSTICK = True
     CONFLICT_UNSTICK_GAP_MM = 5.0

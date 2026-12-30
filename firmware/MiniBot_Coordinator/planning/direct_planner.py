@@ -78,4 +78,10 @@ class DirectPlanner(BasePlanner):
                     planner_debug="direct",
                 )
             )
+        # Wire flags: a command that does not translate (e.g. the bystanders
+        # every UI plan sends as "stay where you are") becomes an explicit
+        # rotate-only frame, and only the last move of each piece asks the
+        # firmware to re-sense and correct its pose afterwards.
+        BasePlanner.mark_rotate_only_moves(commands, piece_positions)
+        BasePlanner.mark_final_moves(commands)
         return commands

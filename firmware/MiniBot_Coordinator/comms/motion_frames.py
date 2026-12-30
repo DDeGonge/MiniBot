@@ -78,27 +78,72 @@ def build_move_frames(
     dy = cmd.target_y_mm - y_mm
     dist = math.hypot(dx, dy)
 
-    if dist > 1.0:
-        fwd = math.degrees(math.atan2(dy, dx)) % 360.0
-        bwd = (fwd + 180.0) % 360.0
-        diff_fwd = abs((fwd - orientation_deg + 180.0) % 360.0 - 180.0)
-        diff_bwd = abs((bwd - orientation_deg + 180.0) % 360.0 - 180.0)
-        # Either way round is legal; pick the heading that needs the smaller
-        # turn and let the firmware reverse if it is ~180° away.
-        rotate_theta = fwd if diff_fwd <= diff_bwd else bwd
-    else:
-        rotate_theta = orientation_deg
+    frames: List[Tuple[bytes, int]] = []
+    rot_duration_ms = 0
+
+    # ── Rotate-only command: turn in place, never leave the spot ───────────
+    # Either the planner flagged the command (MoveCommand.rotateOnly, set by
+    # BasePlanner.mark_rotate_only_moves for every command that does not
+    # translate) or the segment is shorter than the rotation epsilon.  The
+    # firmware's rotate_only flag ignores x/y and anchors the turn to the pose
+    # the robot actually stands on, so this frame cannot become a drive back
+    # to a stale origin no matter how out of date the cursor is.
+    if bool(cmd.rotateOnly) or dist <= PLANNING.ROTATE_ONLY_EPS_MM:
+        theta = (
+            cmd.target_theta
+            if cmd.target_theta is not None
+            else orientation_deg
+        )
+        turn_deg = abs(
+            (theta - orientation_deg + 180.0) % 360.0 - 180.0
+        )
+        if turn_deg > PLANNING.ROTATE_TOLERANCE_DEG:
+            turn_ms = max(
+                1,
+                int(
+                    math.radians(turn_deg)
+                    / SIMULATOR.ROTATION_ANGULAR_VEL_RAD_S
+                    * 1000
+                ),
+            )
+            frames.append(
+                (
+                    build_position_command(
+                        cmd.piece_id,
+                        cmd.target_x_mm,
+                        cmd.target_y_mm,
+                        theta,
+                        turn_ms,
+                        rotate_only=True,
+                        correct_position=cmd.correctAfterMove,
+                    ),
+                    cmd.piece_id,
+                )
+            )
+            rot_duration_ms = turn_ms
+        # Already facing theta: nothing is sent, and the cursor keeps the
+        # robot on the point it is standing on with the new heading.
+        end_pose: Pose = (x_mm, y_mm, theta)
+        return frames, rot_duration_ms, end_pose
+
+    # ── Driving command: optional rotate frame + the drive itself ─────────
+    fwd = math.degrees(math.atan2(dy, dx)) % 360.0
+    bwd = (fwd + 180.0) % 360.0
+    diff_fwd = abs((fwd - orientation_deg + 180.0) % 360.0 - 180.0)
+    diff_bwd = abs((bwd - orientation_deg + 180.0) % 360.0 - 180.0)
+    # Either way round is legal; pick the heading that needs the smaller
+    # turn and let the firmware reverse if it is ~180° away.
+    rotate_theta = fwd if diff_fwd <= diff_bwd else bwd
 
     rot_angle_deg = abs(
         (rotate_theta - orientation_deg + 180.0) % 360.0 - 180.0
     )
 
-    frames: List[Tuple[bytes, int]] = []
-    rot_duration_ms = 0
     # Skip the rotate frame entirely when the heading is already close enough:
     # it targets the point the robot is standing on, so a zero-distance
     # frame commands 0 mm/s for the whole rotate duration before the real
-    # move even starts.
+    # move even starts.  It is sent with rotate_only so the firmware turns
+    # in place even if the cursor has drifted.
     if rot_angle_deg > PLANNING.ROTATE_TOLERANCE_DEG:
         rot_duration_ms = max(
             1,
@@ -116,10 +161,14 @@ def build_move_frames(
                     y_mm,
                     rotate_theta,
                     rot_duration_ms,
+                    rotate_only=True,
                 ),
                 cmd.piece_id,
             )
         )
+    # The drive itself never corrects: only the last command of a piece's
+    # route carries correctAfterMove, so the robot pays the sense-and-correct
+    # round-trip once instead of after every wave.
     frames.append(
         (
             build_position_command(
@@ -128,6 +177,7 @@ def build_move_frames(
                 cmd.target_y_mm,
                 rotate_theta,
                 cmd.duration_ms,
+                correct_position=cmd.correctAfterMove,
             ),
             cmd.piece_id,
         )

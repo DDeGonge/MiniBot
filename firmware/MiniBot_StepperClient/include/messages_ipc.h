@@ -17,6 +17,8 @@ typedef struct {
   float target_position_y_mm;
   float target_orientation_rad;
   float move_duration_ms;
+  bool rotate_only;
+  bool correct_position;
 } MotionCommand;
 
 /**

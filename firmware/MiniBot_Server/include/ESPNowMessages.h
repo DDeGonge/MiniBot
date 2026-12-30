@@ -44,6 +44,8 @@ typedef struct __attribute__((packed)) {
   float target_y_mm;
   float target_a_rad;
   float move_duration_ms;
+  bool rotate_only;
+  bool correct_position;
 } PositionCommand;
 
 typedef struct __attribute__((packed)) {

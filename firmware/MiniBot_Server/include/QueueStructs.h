@@ -21,6 +21,8 @@ struct GUICommand {
   float y;
   float angle;
   float duration;
+  bool rotateOnly;
+  bool correctAfterMove;
 };
 
 // Union to allow different command types through the same queue
