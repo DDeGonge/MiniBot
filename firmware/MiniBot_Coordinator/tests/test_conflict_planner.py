@@ -474,10 +474,16 @@ def test_min_segment_check() -> None:
     commands = planner.plan_moves(pos, tgt)
 
     MIN_SEG = float(getattr(PLANNING, "CONFLICT_MIN_SEGMENT_MM", 20.0))
+    # A short segment is only legitimate as a final adjustment: the piece must
+    # either start the segment already inside CONFLICT_NEAR_TARGET_MM of where
+    # it finally comes to rest, or land on that resting spot.
+    NEAR = max(float(getattr(PLANNING, "CONFLICT_NEAR_TARGET_MM", 20.0)), MIN_SEG)
     cur: Dict[int, Tuple[float, float]] = dict(pos)
     waves: Dict[int, List[MoveCommand]] = {}
+    final_rest: Dict[int, Tuple[float, float]] = {}
     for cmd in commands:
         waves.setdefault(cmd.sequence_num, []).append(cmd)
+        final_rest[cmd.piece_id] = (cmd.target_x_mm, cmd.target_y_mm)
 
     violations: List[str] = []
     for wave_idx in sorted(waves.keys()):
@@ -488,9 +494,17 @@ def test_min_segment_check() -> None:
                 if d < MIN_SEG - 0.5:
                     dock_eps = float(getattr(PLANNING, "CONFLICT_DOCK_EPS_MM", 8.0))
                     if d < dock_eps:
-                        violations.append(
-                            f"0x{pid:02X} seg={d:.1f}mm at seq={wave_idx} (too short)"
-                        )
+                        end = (cmd.target_x_mm, cmd.target_y_mm)
+                        rest = final_rest[pid]
+                        rem_before = _dist2(cur[pid], rest)
+                        rem_after = _dist2(end, rest)
+                        if (
+                            rem_before > NEAR + _ARRIVE_EPS
+                            and rem_after > _ARRIVE_EPS
+                        ):
+                            violations.append(
+                                f"0x{pid:02X} seg={d:.1f}mm at seq={wave_idx} (too short)"
+                            )
             cur[pid] = (cmd.target_x_mm, cmd.target_y_mm)
 
     assert not violations, f"min_segment_check: {violations[:5]}"

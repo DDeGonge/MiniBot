@@ -98,8 +98,8 @@
 #define POSITION_TOLERANCE_MM 2.0f // Position error tolerance
 #define ANGLE_TOLERANCE_RAD 0.1f   // ~6 degrees angle tolerance
 #define MIN_ARC_RADIUS_MM 5.0f     // Minimum arc radius before fallback
-#define MAX_POSITION_CORRECTION_CYCLES 2 // Max corrective moves per command
-#define CORRECTION_POSE_WAIT_TIMEOUT_MS 1500 // Wait for fresh sensed pose
+#define MAX_POSITION_CORRECTION_CYCLES 1 // Max corrective moves per command
+#define CORRECTION_POSE_WAIT_TIMEOUT_MS 600 // Wait for fresh sensed pose
 
 // Arc motion (curving one wheel faster than the other) is temporarily
 // disabled. Commands that would need an arc instead rotate in place to face
@@ -151,6 +151,8 @@
 
 // Position estimation parameters
 #define TRUE_POSE_LPF_CUTOFF_HZ 1.0f
+#define TRUE_POSE_NO_FILTER_DIST_MM 20.0f // Moves longer than this will skip filters
+#define TRUE_POSE_NO_FILTER_ROT_RAD 1.5f // Same but for rotation
 #define TRUE_POSE_LPF_REF_CONFIDENCE                                           \
   2.0f // Ref confidence for full LPF response; lower=faster tracking
 #define TRUE_POSE_STALE_TIMEOUT_MS                                             \

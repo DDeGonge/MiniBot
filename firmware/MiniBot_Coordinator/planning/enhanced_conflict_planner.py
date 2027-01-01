@@ -87,6 +87,13 @@ _MAX_SEG: float = float(getattr(PLANNING, "CONFLICT_MAX_SEGMENT_MM", 200.0))
 _MIN_SEG_MW: float = float(getattr(PLANNING, "CONFLICT_MIN_SEGMENT_MW_MM", 5.0))
 _ARRIVE: float = float(getattr(PLANNING, "CONFLICT_ARRIVAL_EPS_MM", 2.0))
 _DOCK: float = float(getattr(PLANNING, "CONFLICT_DOCK_EPS_MM", 8.0))
+# Distance around a goal inside which _MIN_SEG is ignored: a piece that starts
+# this close to its target only ever needs one small move to finish, so the
+# min-segment rule would strand it a few mm short.  Clamped to _MIN_SEG so the
+# two knobs can never freeze a nearly-settled piece.
+_NEAR_TARGET_MM: float = max(
+    float(getattr(PLANNING, "CONFLICT_NEAR_TARGET_MM", 20.0)), _MIN_SEG
+)
 _MAX_ITER: int = int(getattr(PLANNING, "CONFLICT_MAX_ITERATIONS", 50))
 _MAX_STALL: int = 8  # consecutive no-progress iterations before giving up
 _MAX_SEA_ROUNDS: int = 8  # maximum clearing waves planned per sea-parting attempt
@@ -917,12 +924,18 @@ class EnhancedConflictPlanner(BasePlanner):
         1. Direct path at scales 1.0, 0.75, 0.5, 0.25.
         2. If all direct scales fail, try bypass waypoints perpendicular to the
            path at the nearest blocker (both sides x 3 clearance multiples).
+
+        Near-target exception: a piece that starts within _NEAR_TARGET_MM of its
+        goal only ever needs one small move to finish, so the min-segment rule
+        is ignored for it and any safe short move toward the goal is accepted.
         """
         dx = goal[0] - start[0]
         dy = goal[1] - start[1]
         d = math.hypot(dx, dy)
         if d <= _ARRIVE:
             return None
+
+        near_target = d <= _NEAR_TARGET_MM
 
         # 0. Back-rank column approach: for rank-1/8 targets not yet in-column,
         #    try approaching from directly above/below first.  A pure vertical
@@ -946,7 +959,25 @@ class EnhancedConflictPlanner(BasePlanner):
         if d < _MIN_SEG:
             if _in_bounds(goal) and (not validator or validator(pid, goal[0], goal[1])):
                 if self._safe(start, goal, static, wave):
-                    return (pid, start, goal, f"direct dock rem=0mm")
+                    return (pid, start, goal, "direct dock rem=0mm")
+            # The goal itself is unsafe in this wave: still make the small
+            # adjustment the piece can, so it closes the gap instead of freezing
+            # a few mm short of its final target.
+            for scale in (0.75, 0.5, 0.25):
+                end = (start[0] + dx * scale, start[1] + dy * scale)
+                if _dist(start, end) <= float(PLANNING.ROTATE_ONLY_EPS_MM):
+                    continue  # sub-millimetre nudge = a turn in place, not a drive
+                if not _in_bounds(end):
+                    continue
+                if validator and not validator(pid, end[0], end[1]):
+                    continue
+                if self._safe(start, end, static, wave):
+                    return (
+                        pid,
+                        start,
+                        end,
+                        f"near_target s={scale:.2f} rem={_dist(end, goal):.1f}mm",
+                    )
             return None  # can't reach goal this wave; skip
 
         for scale in (1.0, 0.75, 0.5, 0.25):
@@ -956,8 +987,10 @@ class EnhancedConflictPlanner(BasePlanner):
             if seg > _MAX_SEG:
                 end = (start[0] + dx / d * _MAX_SEG, start[1] + dy / d * _MAX_SEG)
                 seg = _MAX_SEG
-            # Skip micro-segments unless docking near the final goal
-            if seg < _MIN_SEG and _dist(end, goal) > _DOCK:
+            # Skip micro-segments unless docking near the final goal or the
+            # piece is already near its target (only a single small move is
+            # required there, so the min-segment rule is ignored).
+            if seg < _MIN_SEG and _dist(end, goal) > _DOCK and not near_target:
                 continue
             if not _in_bounds(end):
                 continue

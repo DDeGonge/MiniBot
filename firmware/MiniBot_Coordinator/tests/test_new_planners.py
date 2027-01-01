@@ -350,10 +350,18 @@ def _test_min_segment_check(p):
     }
     commands = p.plan_moves(pos, tgt)
     MIN_SEG = float(getattr(PLANNING, "CONFLICT_MIN_SEGMENT_MM", 20.0))
+    # A short segment is only legitimate as a final adjustment: the piece must
+    # either start the segment already inside CONFLICT_NEAR_TARGET_MM of where
+    # it finally comes to rest, or land on that resting spot.
+    NEAR = max(
+        float(getattr(PLANNING, "CONFLICT_NEAR_TARGET_MM", 20.0)), MIN_SEG
+    )
     cur = dict(pos)
     waves = {}
+    final_rest: Dict[int, Tuple[float, float]] = {}
     for cmd in commands:
         waves.setdefault(cmd.sequence_num, []).append(cmd)
+        final_rest[cmd.piece_id] = (cmd.target_x_mm, cmd.target_y_mm)
     viol = []
     for seq in sorted(waves):
         for cmd in waves[seq]:
@@ -363,9 +371,40 @@ def _test_min_segment_check(p):
                 if d < MIN_SEG - 0.5:
                     dock_eps = float(getattr(PLANNING, "CONFLICT_DOCK_EPS_MM", 8.0))
                     if d < dock_eps:
-                        viol.append(f"0x{pid:02X} seg={d:.1f}mm seq={seq}")
+                        end = (cmd.target_x_mm, cmd.target_y_mm)
+                        rest = final_rest[pid]
+                        rem_before = _d2(cur[pid], rest)
+                        rem_after = _d2(end, rest)
+                        if rem_before > NEAR + _ARRIVE_EPS and rem_after > _ARRIVE_EPS:
+                            viol.append(f"0x{pid:02X} seg={d:.1f}mm seq={seq}")
             cur[pid] = (cmd.target_x_mm, cmd.target_y_mm)
     assert not viol, f"min_segment_check: {viol[:5]}"
+
+
+def _test_near_target_nudge(p):
+    # Piece sits 18 mm from its goal with a settled blocker parked 32 mm beyond
+    # that goal, so the direct dock is unsafe.  With CONFLICT_MIN_SEGMENT_MM
+    # raised to 20 mm the piece would be stranded a few mm short; the near-target
+    # exemption must still let it close the gap with one short move.
+    import planning.enhanced_conflict_planner as ecp
+
+    saved = (ecp._MIN_SEG, ecp._NEAR_TARGET_MM)
+    ecp._MIN_SEG = ecp._NEAR_TARGET_MM = 20.0
+    try:
+        start = (200.0, 200.0)
+        goal = (218.0, 200.0)
+        static = {0x02: (250.0, 200.0)}  # 32 mm past the goal -> dock unsafe
+        mv = p._find_move(0x01, start, goal, static, [], None)
+        assert mv is not None, "near_target_nudge: piece stranded, no move"
+        seg = _d2(start, mv[2])
+        assert (
+            seg < 20.0
+        ), f"near_target_nudge: expected a short move, got {seg:.1f}mm"
+        assert _d2(mv[2], goal) < _d2(
+            start, goal
+        ), "near_target_nudge: move must close the gap"
+    finally:
+        ecp._MIN_SEG, ecp._NEAR_TARGET_MM = saved
 
 
 def _test_parallel_efficiency(p):
@@ -429,6 +468,7 @@ TESTS = [
     ("full_board_home", _test_full_board_home),
     ("staging_parking", _test_staging_parking),
     ("min_segment_check", _test_min_segment_check),
+    ("near_target_nudge", _test_near_target_nudge),
     ("parallel_efficiency", _test_parallel_efficiency),
     ("target_swap_optimal", _test_target_swap_optimal),
     ("target_swap_no_worse", _test_target_swap_no_worse),

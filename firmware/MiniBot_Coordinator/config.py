@@ -351,9 +351,15 @@ class PLANNING:
     HOME_MOVE_DURATION_MS = MAX_MOVE_DURATION_MS
 
     # EnhancedConflictPlanner / ConflictPlanner tuning
-    CONFLICT_MIN_SEGMENT_MM = 20.0
+    CONFLICT_MIN_SEGMENT_MM = 5.0
     CONFLICT_ARRIVAL_EPS_MM = 2.0
-    CONFLICT_DOCK_EPS_MM = 8.0
+    CONFLICT_DOCK_EPS_MM = 5.0
+    # Radius around a target inside which CONFLICT_MIN_SEGMENT_MM is ignored.
+    # A piece that starts this close to its goal only ever needs one small
+    # move to finish, so applying the min-segment rule there would strand it
+    # a few mm short of the final target.  The planner clamps this to at least
+    # CONFLICT_MIN_SEGMENT_MM so a piece can never be frozen by both knobs.
+    CONFLICT_NEAR_TARGET_MM = 20.0
     CONFLICT_MAX_ITERATIONS = 200
     CONFLICT_MAX_SEGMENT_MM = 200.0  # longest single wave segment allowed
     CONFLICT_MIN_SEGMENT_MW_MM = 5.0  # min segment for make-way routines

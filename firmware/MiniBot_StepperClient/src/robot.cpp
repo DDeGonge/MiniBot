@@ -67,7 +67,16 @@ void Robot::setTruePose(float x, float y, float theta, float confidence) {
   xSemaphoreTake(true_pose_mutex, portMAX_DELAY);
   true_pose_update_count++;
 
-  if (!true_pose_initialized) {
+  // If this is the first update, or bot moved significantly, do not use any filters
+  bool large_movement = pow(pow(x - true_x, 2) - pow(y - true_y, 2), 0.5) > TRUE_POSE_NO_FILTER_DIST_MM;
+  float delta_t = theta - true_theta;
+  while (delta_t > M_PI)
+    delta_t -= 2.0f * M_PI;
+  while (delta_t < -M_PI)
+    delta_t += 2.0f * M_PI;
+  bool large_rotation = delta_t > TRUE_POSE_NO_FILTER_ROT_RAD;
+    
+  if (!true_pose_initialized || large_movement || large_rotation) {
     true_x = x;
     true_y = y;
     true_theta = theta;
@@ -92,12 +101,7 @@ void Robot::setTruePose(float x, float y, float theta, float confidence) {
   true_y = alpha * y + (1.0f - alpha) * true_y;
 
   // For theta, filter on the shortest angular delta to handle wrap-around
-  float delta = theta - true_theta;
-  while (delta > M_PI)
-    delta -= 2.0f * M_PI;
-  while (delta < -M_PI)
-    delta += 2.0f * M_PI;
-  true_theta += alpha * delta;
+  true_theta += alpha * delta_t;
   while (true_theta > M_PI)
     true_theta -= 2.0f * M_PI;
   while (true_theta < -M_PI)
